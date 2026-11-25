@@ -42,6 +42,24 @@
   color: #c0392b;
 }
 
+.questions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.questions-header button {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: #2f7a3d;
+  color: white;
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .questions-list {
   padding-left: 20px;
 }
@@ -123,5 +141,16 @@ th, td {
 @media (max-width: 480px) {
   table, thead, tbody, th, td, tr {
     font-size: 12px;
+  }
+}
+
+@media print {
+  .tabs,
+  .no-print {
+    display: none !important;
+  }
+
+  .app {
+    max-width: none;
   }
 }

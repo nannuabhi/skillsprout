@@ -15,7 +15,10 @@ app = FastAPI(title="Skill Sprout API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],  # Vite dev server default port
+    # Matches the Vite dev server on localhost or a LAN IP (so a phone on the
+    # same WiFi can reach it too), rather than hardcoding one address that
+    # changes if DHCP reassigns it.
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}):5173",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -197,12 +200,7 @@ def _generate_daily_set(cur) -> list[int]:
     return selected
 
 
-@app.get("/daily-set")
-def get_daily_set(for_date: str = None):
-    target_date = for_date or date.today().isoformat()
-    conn = get_db()
-    cur = conn.cursor()
-
+def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int]]:
     cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ?", (target_date,))
     row = cur.fetchone()
     if row is None:
@@ -211,11 +209,19 @@ def get_daily_set(for_date: str = None):
             "INSERT INTO daily_sets (date, question_ids) VALUES (?, ?)",
             (target_date, json.dumps(question_ids)),
         )
-        conn.commit()
-        daily_set_id = cur.lastrowid
-    else:
-        daily_set_id, question_ids_json = row
-        question_ids = json.loads(question_ids_json)
+        return cur.lastrowid, question_ids
+    daily_set_id, question_ids_json = row
+    return daily_set_id, json.loads(question_ids_json)
+
+
+@app.get("/daily-set")
+def get_daily_set(for_date: str = None):
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    daily_set_id, question_ids = _get_or_create_daily_set(cur, target_date)
+    conn.commit()
 
     questions = []
     for i, qid in enumerate(question_ids):
@@ -231,6 +237,32 @@ def get_daily_set(for_date: str = None):
 
     conn.close()
     return {"date": target_date, "daily_set_id": daily_set_id, "questions": questions}
+
+
+@app.get("/answer-key")
+def get_answer_key(for_date: str = None):
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    _, question_ids = _get_or_create_daily_set(cur, target_date)
+    conn.commit()
+
+    questions = []
+    for i, qid in enumerate(question_ids):
+        q = _question_by_id(cur, qid)
+        questions.append({
+            "number": i + 1,
+            "subject": q["subject"],
+            "topic": q["topic"],
+            "question": q["question"],
+            "choices": q["choices"],
+            "answer": q["answer"],
+            "answer_text": q["choices"][q["answer"]],
+        })
+
+    conn.close()
+    return {"date": target_date, "questions": questions}
 
 
 @app.post("/grade")
@@ -283,7 +315,10 @@ async def grade(for_date: str = None, file: UploadFile = File(...)):
             "number": number,
             "subject": q["subject"],
             "topic": q["topic"],
+            "question": q["question"],
             "student_answer": g.get("student_answer"),
+            "correct_answer": q["answer"],
+            "correct_answer_text": q["choices"][q["answer"]],
             "correct": bool(g.get("correct")),
         })
 

@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to Skill Sprout are tracked here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
+
+## [Unreleased]
+
+Completed since 1.0.0, not yet tagged as a release:
+
+- Grading results now show the correct answer (and its text) for every question, not just whether the student got it right.
+- New **Answer Key** tab/endpoint (`GET /answer-key`) — lets a parent see the day's questions and answers without uploading anything or calling Claude.
+- Print button on Today's Questions, with print-friendly CSS (hides nav/buttons when printing).
+- Today's Questions auto-refreshes when the tab is left open past midnight (detected via `visibilitychange`, compares local calendar date), instead of showing yesterday's set.
+- LAN/mobile access: backend binds to `0.0.0.0`, CORS relaxed via regex to allow private-IP origins, frontend `API_BASE` derived from `window.location.hostname` instead of hardcoded `127.0.0.1`.
+- Backend and frontend auto-start on login via macOS `launchd` LaunchAgents, with auto-restart on crash.
+
+## [1.0.0] - 2026-11-24
+
+Initial MVP.
+
+- 15–20 daily practice questions across Math, Science, and English (4th grade BSD curriculum).
+- Adaptive difficulty: topics with weaker recent performance (last 2–3 graded days) get weighted more questions.
+- Static starter question bank (88 questions) seeded on first run.
+- Live question generation via Claude API, with automatic fallback to the static bank on any failure (no key set, API error, malformed response) — so the bank never exhausts and the app degrades gracefully without a key.
+- Parent uploads a photo of the completed answer sheet; Claude vision grades it against the day's answer key.
+- Performance tracking by date/topic.

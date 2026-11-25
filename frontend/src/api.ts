@@ -1,4 +1,6 @@
-export const API_BASE = "http://127.0.0.1:8010";
+// Use whatever host the page was loaded from (localhost, or a LAN IP when
+// opened from a phone) so the API call lands on the same machine as the page.
+export const API_BASE = `http://${window.location.hostname}:8010`;
 
 export interface Question {
   number: number;
@@ -19,7 +21,10 @@ export interface GradeResult {
   number: number;
   subject: string;
   topic: string;
+  question: string;
   student_answer: string | null;
+  correct_answer: string;
+  correct_answer_text: string;
   correct: boolean;
 }
 
@@ -27,6 +32,21 @@ export interface GradeResponse {
   date: string;
   score: string;
   results: GradeResult[];
+}
+
+export interface AnswerKeyQuestion {
+  number: number;
+  subject: string;
+  topic: string;
+  question: string;
+  choices: Record<string, string>;
+  answer: string;
+  answer_text: string;
+}
+
+export interface AnswerKey {
+  date: string;
+  questions: AnswerKeyQuestion[];
 }
 
 export interface PerformanceRow {

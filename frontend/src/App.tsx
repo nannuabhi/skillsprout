@@ -3,8 +3,9 @@ import "./App.css";
 import TodaysQuestions from "./TodaysQuestions";
 import SubmitAnswerSheet from "./SubmitAnswerSheet";
 import Progress from "./Progress";
+import AnswerKey from "./AnswerKey";
 
-type Tab = "questions" | "submit" | "progress";
+type Tab = "questions" | "submit" | "progress" | "answerKey";
 
 function App() {
   const [tab, setTab] = useState<Tab>("questions");
@@ -20,6 +21,9 @@ function App() {
           <button className={tab === "submit" ? "active" : ""} onClick={() => setTab("submit")}>
             Submit Answer Sheet
           </button>
+          <button className={tab === "answerKey" ? "active" : ""} onClick={() => setTab("answerKey")}>
+            Answer Key
+          </button>
           <button className={tab === "progress" ? "active" : ""} onClick={() => setTab("progress")}>
             Progress
           </button>
@@ -28,6 +32,7 @@ function App() {
       <main>
         {tab === "questions" && <TodaysQuestions />}
         {tab === "submit" && <SubmitAnswerSheet />}
+        {tab === "answerKey" && <AnswerKey />}
         {tab === "progress" && <Progress />}
       </main>
     </div>

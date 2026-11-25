@@ -55,9 +55,9 @@ export default function SubmitAnswerSheet() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Subject</th>
-                <th>Topic</th>
+                <th>Question</th>
                 <th>Your Answer</th>
+                <th>Correct Answer</th>
                 <th>Result</th>
               </tr>
             </thead>
@@ -65,9 +65,9 @@ export default function SubmitAnswerSheet() {
               {result.results.map(r => (
                 <tr key={r.number} className={r.correct ? "row-correct" : "row-incorrect"}>
                   <td>{r.number}</td>
-                  <td>{r.subject}</td>
-                  <td>{r.topic}</td>
+                  <td>{r.question}</td>
                   <td>{r.student_answer ?? "—"}</td>
+                  <td>{r.correct ? "—" : `${r.correct_answer}) ${r.correct_answer_text}`}</td>
                   <td>{r.correct ? "Correct" : "Incorrect"}</td>
                 </tr>
               ))}
