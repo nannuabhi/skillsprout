@@ -1,0 +1,72 @@
+import anthropic
+
+from claude_client import get_client, extract_json
+
+GENERATION_MODEL = "claude-haiku-5-5"
+
+
+class GenerationError(Exception):
+    pass
+
+
+def _build_prompt(topic_counts: list[dict]) -> str:
+    lines = "\n".join(f"- subject: {t['subject']}, topic: {t['topic']}, count: {t['count']}" for t in topic_counts)
+    return f"""You are writing practice questions for a 4th grade student in the Beaverton School
+District (Oregon), aligned to standard 4th-grade curriculum: Math (Common Core), Science (NGSS),
+and English/ELA.
+
+Generate multiple-choice questions (exactly 4 choices: A, B, C, D, exactly one correct) for these
+subject/topic combinations and counts:
+
+{lines}
+
+Make each question clear, unambiguous, and age-appropriate for a 9-10 year old. Vary the wording,
+numbers, and scenarios so the set feels fresh rather than formulaic.
+
+Respond with ONLY a JSON array, no other text and no markdown code fences, in this exact format:
+[{{"subject": "math", "topic": "fractions", "question": "...", "choices": {{"A": "...", "B": "...", "C": "...", "D": "..."}}, "answer": "B"}}]"""
+
+
+def generate_questions(topic_counts: list[dict]) -> list[dict]:
+    """
+    topic_counts: [{"subject": "math", "topic": "fractions", "count": 3}, ...]
+    Returns: list of {"subject", "topic", "question", "choices": {...}, "answer"}
+    Raises GenerationError on any failure (missing key, API error, malformed response) so
+    callers can fall back to the static/accumulated question bank.
+    """
+    total = sum(t["count"] for t in topic_counts)
+    if total == 0:
+        return []
+
+    try:
+        client = get_client()
+    except RuntimeError as e:
+        raise GenerationError(str(e))
+
+    prompt = _build_prompt(topic_counts)
+
+    try:
+        response = client.messages.create(
+            model=GENERATION_MODEL,
+            max_tokens=4000,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except anthropic.APIError as e:
+        raise GenerationError(f"Claude API error while generating questions: {e}")
+
+    text_block = next((b.text for b in response.content if b.type == "text"), None)
+    if text_block is None:
+        raise GenerationError("Claude did not return a text response for generation.")
+
+    try:
+        questions = extract_json(text_block)
+    except ValueError as e:
+        raise GenerationError(f"Could not parse Claude's generation response as JSON: {e}\nRaw response: {text_block}")
+
+    for q in questions:
+        if not all(k in q for k in ("subject", "topic", "question", "choices", "answer")):
+            raise GenerationError(f"Generated question missing required fields: {q}")
+        if q["answer"] not in q["choices"]:
+            raise GenerationError(f"Generated question's answer key not among its choices: {q}")
+
+    return questions

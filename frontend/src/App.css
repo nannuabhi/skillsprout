@@ -1,0 +1,127 @@
+.app {
+  max-width: 700px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.app-header h1 {
+  margin-bottom: 8px;
+  color: #2f7a3d;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.tabs button {
+  flex: 1;
+  min-width: 110px;
+  padding: 10px 12px;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  background: #f7f7f7;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.tabs button.active {
+  background: #2f7a3d;
+  color: white;
+  border-color: #2f7a3d;
+}
+
+.hint {
+  color: #666;
+  font-size: 14px;
+}
+
+.error {
+  color: #c0392b;
+}
+
+.questions-list {
+  padding-left: 20px;
+}
+
+.question-item {
+  margin-bottom: 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eee;
+}
+
+.question-subject {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #2f7a3d;
+  background: #e8f5e9;
+  padding: 2px 8px;
+  border-radius: 10px;
+  margin-bottom: 6px;
+}
+
+.question-text {
+  font-size: 16px;
+  margin: 6px 0;
+}
+
+.choices-list {
+  list-style: none;
+  padding-left: 8px;
+  color: #333;
+}
+
+.submit-sheet input[type="file"] {
+  display: block;
+  margin: 12px 0;
+}
+
+.submit-sheet button,
+.tabs button {
+  touch-action: manipulation;
+}
+
+.submit-sheet button {
+  padding: 10px 16px;
+  border: none;
+  border-radius: 8px;
+  background: #2f7a3d;
+  color: white;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.submit-sheet button:disabled {
+  background: #9bbf9f;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 16px;
+  font-size: 14px;
+}
+
+th, td {
+  border: 1px solid #ddd;
+  padding: 8px;
+  text-align: left;
+}
+
+.row-correct {
+  background: #e8f5e9;
+}
+
+.row-incorrect {
+  background: #fdecea;
+}
+
+@media (max-width: 480px) {
+  table, thead, tbody, th, td, tr {
+    font-size: 12px;
+  }
+}

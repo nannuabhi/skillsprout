@@ -1,0 +1,37 @@
+import { useState } from "react";
+import "./App.css";
+import TodaysQuestions from "./TodaysQuestions";
+import SubmitAnswerSheet from "./SubmitAnswerSheet";
+import Progress from "./Progress";
+
+type Tab = "questions" | "submit" | "progress";
+
+function App() {
+  const [tab, setTab] = useState<Tab>("questions");
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <h1>Skill Sprout</h1>
+        <nav className="tabs">
+          <button className={tab === "questions" ? "active" : ""} onClick={() => setTab("questions")}>
+            Today's Questions
+          </button>
+          <button className={tab === "submit" ? "active" : ""} onClick={() => setTab("submit")}>
+            Submit Answer Sheet
+          </button>
+          <button className={tab === "progress" ? "active" : ""} onClick={() => setTab("progress")}>
+            Progress
+          </button>
+        </nav>
+      </header>
+      <main>
+        {tab === "questions" && <TodaysQuestions />}
+        {tab === "submit" && <SubmitAnswerSheet />}
+        {tab === "progress" && <Progress />}
+      </main>
+    </div>
+  );
+}
+
+export default App;

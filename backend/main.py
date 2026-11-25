@@ -1,0 +1,314 @@
+import json
+import random
+import sqlite3
+from collections import defaultdict
+from datetime import date
+
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+
+from question_bank import QUESTIONS, TOPICS
+from grading import grade_answer_sheet, GradingError
+from generation import generate_questions, GenerationError
+
+app = FastAPI(title="Skill Sprout API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],  # Vite dev server default port
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DB = "skillsprout.db"
+DAILY_SET_SIZE = 18  # within the requested 15-20 range
+RECENT_SETS_FOR_WEIGHTING = 3  # "last 2-3 tests"
+MIN_TOPIC_WEIGHT = 0.15  # floor so even mastered topics still get reviewed sometimes
+
+
+def get_db():
+    return sqlite3.connect(DB)
+
+
+@app.on_event("startup")
+def startup():
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS questions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            question TEXT NOT NULL,
+            choices TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'generated'
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS daily_sets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT UNIQUE NOT NULL,
+            question_ids TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            daily_set_id INTEGER NOT NULL,
+            question_id INTEGER NOT NULL,
+            subject TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            student_answer TEXT,
+            correct INTEGER NOT NULL,
+            FOREIGN KEY(daily_set_id) REFERENCES daily_sets(id)
+        )
+    """)
+
+    # Seed the static starter bank once. Safe to re-run: only seeds when the
+    # table is empty, so questions generated live afterward aren't touched.
+    cur.execute("SELECT COUNT(*) FROM questions")
+    if cur.fetchone()[0] == 0:
+        for q in QUESTIONS:
+            cur.execute(
+                "INSERT INTO questions (subject, topic, question, choices, answer, source) "
+                "VALUES (?, ?, ?, ?, ?, 'static')",
+                (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"]),
+            )
+
+    conn.commit()
+    conn.close()
+
+
+def _question_by_id(cur, qid: int) -> dict:
+    cur.execute("SELECT subject, topic, question, choices, answer FROM questions WHERE id = ?", (qid,))
+    subject, topic, question, choices_json, answer = cur.fetchone()
+    return {
+        "id": qid, "subject": subject, "topic": topic,
+        "question": question, "choices": json.loads(choices_json), "answer": answer,
+    }
+
+
+def _recent_topic_accuracy(cur) -> dict:
+    """Accuracy per topic across the most recent RECENT_SETS_FOR_WEIGHTING graded
+    daily sets. A topic with no results in that window is left out of the dict
+    entirely (caller treats that as 'no data yet')."""
+    cur.execute("""
+        SELECT id FROM daily_sets
+        WHERE id IN (SELECT DISTINCT daily_set_id FROM results)
+        ORDER BY date DESC LIMIT ?
+    """, (RECENT_SETS_FOR_WEIGHTING,))
+    recent_set_ids = [row[0] for row in cur.fetchall()]
+    if not recent_set_ids:
+        return {}
+
+    placeholders = ",".join("?" for _ in recent_set_ids)
+    cur.execute(f"""
+        SELECT topic, SUM(correct), COUNT(*) FROM results
+        WHERE daily_set_id IN ({placeholders})
+        GROUP BY topic
+    """, recent_set_ids)
+
+    accuracy = {}
+    for topic, correct_sum, total in cur.fetchall():
+        accuracy[topic] = correct_sum / total
+    return accuracy
+
+
+def _topic_weights(cur) -> dict:
+    accuracy = _recent_topic_accuracy(cur)
+    raw_weights = {}
+    for topic in TOPICS:
+        if topic in accuracy:
+            # Lower accuracy -> higher weight (more practice), floored so
+            # mastered topics are still sampled occasionally for review.
+            raw_weights[topic] = max(1 - accuracy[topic], MIN_TOPIC_WEIGHT)
+        else:
+            raw_weights[topic] = 0.5  # neutral default until we have data
+    total = sum(raw_weights.values())
+    return {topic: w / total for topic, w in raw_weights.items()}
+
+
+def _allocate_counts(weights: dict, total_count: int) -> dict:
+    """Largest-remainder rounding so topic allocations sum to exactly total_count."""
+    exact = {topic: w * total_count for topic, w in weights.items()}
+    base = {topic: int(v) for topic, v in exact.items()}
+    remainder = total_count - sum(base.values())
+    remainders_sorted = sorted(exact.keys(), key=lambda t: exact[t] - base[t], reverse=True)
+    for topic in remainders_sorted[:remainder]:
+        base[topic] += 1
+    return base
+
+
+def _subject_for_topic(topic: str) -> str:
+    for q in QUESTIONS:
+        if q["topic"] == topic:
+            return q["subject"]
+    return "unknown"
+
+
+def _sample_from_bank(cur, topic: str, count: int) -> list[int]:
+    cur.execute("SELECT id FROM questions WHERE topic = ?", (topic,))
+    pool = [row[0] for row in cur.fetchall()]
+    count = min(count, len(pool))
+    return random.sample(pool, count) if count else []
+
+
+def _generate_daily_set(cur) -> list[int]:
+    weights = _topic_weights(cur)
+    counts = _allocate_counts(weights, DAILY_SET_SIZE)
+    counts = {topic: c for topic, c in counts.items() if c > 0}
+
+    topic_counts_for_prompt = [
+        {"subject": _subject_for_topic(topic), "topic": topic, "count": count}
+        for topic, count in counts.items()
+    ]
+
+    try:
+        generated = generate_questions(topic_counts_for_prompt)
+    except GenerationError:
+        generated = None  # fall back to sampling the accumulated bank below
+
+    selected: list[int] = []
+    remaining_counts = dict(counts)
+
+    if generated:
+        by_topic = defaultdict(list)
+        for q in generated:
+            by_topic[q["topic"]].append(q)
+        for topic, count in counts.items():
+            for q in by_topic.get(topic, [])[:count]:
+                cur.execute(
+                    "INSERT INTO questions (subject, topic, question, choices, answer, source) "
+                    "VALUES (?, ?, ?, ?, ?, 'generated')",
+                    (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"]),
+                )
+                selected.append(cur.lastrowid)
+                remaining_counts[topic] -= 1
+
+    # Fill any shortfall (generation unavailable/failed, or returned fewer than
+    # asked for a topic) from the accumulated bank (static + previously generated).
+    for topic, count in remaining_counts.items():
+        if count > 0:
+            selected.extend(_sample_from_bank(cur, topic, count))
+
+    random.shuffle(selected)
+    return selected
+
+
+@app.get("/daily-set")
+def get_daily_set(for_date: str = None):
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ?", (target_date,))
+    row = cur.fetchone()
+    if row is None:
+        question_ids = _generate_daily_set(cur)
+        cur.execute(
+            "INSERT INTO daily_sets (date, question_ids) VALUES (?, ?)",
+            (target_date, json.dumps(question_ids)),
+        )
+        conn.commit()
+        daily_set_id = cur.lastrowid
+    else:
+        daily_set_id, question_ids_json = row
+        question_ids = json.loads(question_ids_json)
+
+    questions = []
+    for i, qid in enumerate(question_ids):
+        q = _question_by_id(cur, qid)
+        questions.append({
+            "number": i + 1,
+            "id": qid,
+            "subject": q["subject"],
+            "topic": q["topic"],
+            "question": q["question"],
+            "choices": q["choices"],
+        })
+
+    conn.close()
+    return {"date": target_date, "daily_set_id": daily_set_id, "questions": questions}
+
+
+@app.post("/grade")
+async def grade(for_date: str = None, file: UploadFile = File(...)):
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ?", (target_date,))
+    row = cur.fetchone()
+    if row is None:
+        conn.close()
+        raise HTTPException(status_code=404, detail=f"No daily set exists for {target_date} yet.")
+    daily_set_id, question_ids_json = row
+    question_ids = json.loads(question_ids_json)
+
+    answer_key = []
+    for i, qid in enumerate(question_ids):
+        q = _question_by_id(cur, qid)
+        answer_key.append({
+            "number": i + 1,
+            "question": q["question"],
+            "choices": q["choices"],
+            "answer": q["answer"],
+        })
+
+    image_bytes = await file.read()
+    media_type = file.content_type or "image/jpeg"
+
+    try:
+        graded = grade_answer_sheet(image_bytes, media_type, answer_key)
+    except GradingError as e:
+        conn.close()
+        raise HTTPException(status_code=502, detail=str(e))
+
+    graded_by_number = {item["number"]: item for item in graded}
+
+    cur.execute("DELETE FROM results WHERE daily_set_id = ?", (daily_set_id,))
+    results_out = []
+    for i, qid in enumerate(question_ids):
+        number = i + 1
+        q = _question_by_id(cur, qid)
+        g = graded_by_number.get(number, {"student_answer": None, "correct": False})
+        cur.execute(
+            "INSERT INTO results (daily_set_id, question_id, subject, topic, student_answer, correct) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (daily_set_id, qid, q["subject"], q["topic"], g.get("student_answer"), 1 if g.get("correct") else 0),
+        )
+        results_out.append({
+            "number": number,
+            "subject": q["subject"],
+            "topic": q["topic"],
+            "student_answer": g.get("student_answer"),
+            "correct": bool(g.get("correct")),
+        })
+
+    conn.commit()
+    conn.close()
+
+    total = len(results_out)
+    correct = sum(1 for r in results_out if r["correct"])
+    return {"date": target_date, "score": f"{correct}/{total}", "results": results_out}
+
+
+@app.get("/performance")
+def performance():
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT ds.date, r.topic, SUM(r.correct), COUNT(*)
+        FROM results r
+        JOIN daily_sets ds ON ds.id = r.daily_set_id
+        GROUP BY ds.date, r.topic
+        ORDER BY ds.date DESC
+    """)
+    rows = cur.fetchall()
+    conn.close()
+    return [
+        {"date": d, "topic": t, "correct": c, "total": total}
+        for d, t, c, total in rows
+    ]
