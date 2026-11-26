@@ -57,9 +57,9 @@ export default function TodaysQuestions() {
 
   return (
     <div className="questions-sheet">
-      <div className="questions-header no-print">
+      <div className="questions-header">
         <h2>Today's Questions — {dailySet.date} (Grade {dailySet.grade})</h2>
-        <button onClick={() => window.print()}>Print</button>
+        <button className="no-print" onClick={() => window.print()}>Print</button>
       </div>
       <p className="hint no-print">
         Answer on a separate sheet of paper, numbering each answer to match the question

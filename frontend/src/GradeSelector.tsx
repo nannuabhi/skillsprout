@@ -48,9 +48,9 @@ export default function GradeSelector() {
   if (gradeLevel === null) return null;
 
   return (
-    <div className="grade-selector-wrap">
+    <div className="grade-selector-wrap no-print">
       <label className="grade-selector">
-        Grade:{" "}
+        <span className="grade-selector-label">Grade</span>
         <select value={gradeLevel} onChange={onChange} disabled={saving}>
           {GRADE_OPTIONS.map(g => (
             <option key={g} value={g}>{g}</option>
