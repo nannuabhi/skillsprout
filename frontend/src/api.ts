@@ -14,6 +14,7 @@ export interface Question {
 export interface DailySet {
   date: string;
   daily_set_id: number;
+  grade: number;
   questions: Question[];
 }
 
@@ -46,7 +47,12 @@ export interface AnswerKeyQuestion {
 
 export interface AnswerKey {
   date: string;
+  grade: number;
   questions: AnswerKeyQuestion[];
+}
+
+export interface Settings {
+  grade_level: number;
 }
 
 export interface PerformanceRow {

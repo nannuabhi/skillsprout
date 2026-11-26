@@ -58,7 +58,7 @@ export default function TodaysQuestions() {
   return (
     <div className="questions-sheet">
       <div className="questions-header no-print">
-        <h2>Today's Questions — {dailySet.date}</h2>
+        <h2>Today's Questions — {dailySet.date} (Grade {dailySet.grade})</h2>
         <button onClick={() => window.print()}>Print</button>
       </div>
       <p className="hint no-print">

@@ -9,27 +9,44 @@ class GenerationError(Exception):
     pass
 
 
-def _build_prompt(topic_counts: list[dict]) -> str:
+def _ordinal(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _approx_age(grade: int) -> str:
+    low, high = grade + 5, grade + 6
+    return f"{low}-{high} year old"
+
+
+def _build_prompt(topic_counts: list[dict], grade: int) -> str:
     lines = "\n".join(f"- subject: {t['subject']}, topic: {t['topic']}, count: {t['count']}" for t in topic_counts)
-    return f"""You are writing practice questions for a 4th grade student in the Beaverton School
-District (Oregon), aligned to standard 4th-grade curriculum: Math (Common Core), Science (NGSS),
-and English/ELA.
+    grade_name = _ordinal(grade)
+    return f"""You are writing practice questions for a {grade_name} grade student in the Beaverton
+School District (Oregon), aligned to standard {grade_name}-grade curriculum: Math (Common Core),
+Science (NGSS), and English/ELA.
 
 Generate multiple-choice questions (exactly 4 choices: A, B, C, D, exactly one correct) for these
 subject/topic combinations and counts:
 
 {lines}
 
-Make each question clear, unambiguous, and age-appropriate for a 9-10 year old. Vary the wording,
-numbers, and scenarios so the set feels fresh rather than formulaic.
+Make each question clear, unambiguous, and age-appropriate for a {_approx_age(grade)}. Scale the
+difficulty, numbers, and vocabulary to a {grade_name} grader specifically (not a generic elementary
+level) even where the topic name is shared across grades. Vary the wording, numbers, and scenarios
+so the set feels fresh rather than formulaic.
 
 Respond with ONLY a JSON array, no other text and no markdown code fences, in this exact format:
 [{{"subject": "math", "topic": "fractions", "question": "...", "choices": {{"A": "...", "B": "...", "C": "...", "D": "..."}}, "answer": "B"}}]"""
 
 
-def generate_questions(topic_counts: list[dict]) -> list[dict]:
+def generate_questions(topic_counts: list[dict], grade: int = 4) -> list[dict]:
     """
     topic_counts: [{"subject": "math", "topic": "fractions", "count": 3}, ...]
+    grade: the student's grade level (e.g. 4 for 4th grade), used to scale difficulty/framing.
     Returns: list of {"subject", "topic", "question", "choices": {...}, "answer"}
     Raises GenerationError on any failure (missing key, API error, malformed response) so
     callers can fall back to the static/accumulated question bank.
@@ -43,12 +60,12 @@ def generate_questions(topic_counts: list[dict]) -> list[dict]:
     except RuntimeError as e:
         raise GenerationError(str(e))
 
-    prompt = _build_prompt(topic_counts)
+    prompt = _build_prompt(topic_counts, grade)
 
     try:
         response = client.messages.create(
             model=GENERATION_MODEL,
-            max_tokens=4000,
+            max_tokens=8000,
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as e:

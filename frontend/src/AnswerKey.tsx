@@ -18,7 +18,7 @@ export default function AnswerKey() {
 
   return (
     <div className="answer-key">
-      <h2>Answer Key — {data.date}</h2>
+      <h2>Answer Key — {data.date} (Grade {data.grade})</h2>
       <p className="hint">
         For checking answers directly, without photographing and submitting a sheet.
       </p>

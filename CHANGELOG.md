@@ -6,6 +6,7 @@ All notable changes to Skill Sprout are tracked here. Format loosely follows [Ke
 
 Completed since 1.0.0, not yet tagged as a release:
 
+- Grade-level setting: a Grade dropdown in the header (3rd-8th) scales question generation difficulty/framing (`backend/generation.py`), with the question bank and daily sets now tracked per-grade (`questions.grade`, `daily_sets.grade`). Changing grade mid-day regenerates today's set immediately unless it's already been graded, in which case today's set is left as-is and the new grade applies from tomorrow. Also fixed a latent bug this surfaced: `generation.py`'s `max_tokens` was too low (4000) for a full 18-question batch, silently truncating and failing some generations — raised to 8000.
 - Multi-page answer sheet upload: `POST /grade` and the Submit Answer Sheet page now accept several photos at once (one per page, in order), with a thumbnail preview and per-page remove before submitting. Pages are sent together in one grading call to Claude vision so question numbers are read as one continuous sheet.
 - Grading results now show the correct answer (and its text) for every question, not just whether the student got it right.
 - New **Answer Key** tab/endpoint (`GET /answer-key`) — lets a parent see the day's questions and answers without uploading anything or calling Claude.

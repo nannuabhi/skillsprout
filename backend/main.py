@@ -46,14 +46,16 @@ def startup():
             question TEXT NOT NULL,
             choices TEXT NOT NULL,
             answer TEXT NOT NULL,
-            source TEXT NOT NULL DEFAULT 'generated'
+            source TEXT NOT NULL DEFAULT 'generated',
+            grade INTEGER NOT NULL DEFAULT 4
         )
     """)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS daily_sets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             date TEXT UNIQUE NOT NULL,
-            question_ids TEXT NOT NULL
+            question_ids TEXT NOT NULL,
+            grade INTEGER NOT NULL DEFAULT 4
         )
     """)
     cur.execute("""
@@ -68,6 +70,25 @@ def startup():
             FOREIGN KEY(daily_set_id) REFERENCES daily_sets(id)
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            grade_level INTEGER NOT NULL DEFAULT 4
+        )
+    """)
+
+    # Additive migrations for columns added after the tables already existed
+    # on disk (CREATE TABLE IF NOT EXISTS above only helps fresh databases).
+    for ddl in (
+        "ALTER TABLE questions ADD COLUMN grade INTEGER NOT NULL DEFAULT 4",
+        "ALTER TABLE daily_sets ADD COLUMN grade INTEGER NOT NULL DEFAULT 4",
+    ):
+        try:
+            cur.execute(ddl)
+        except sqlite3.OperationalError:
+            pass  # column already exists
+
+    cur.execute("INSERT OR IGNORE INTO app_settings (id, grade_level) VALUES (1, 4)")
 
     # Seed the static starter bank once. Safe to re-run: only seeds when the
     # table is empty, so questions generated live afterward aren't touched.
@@ -75,13 +96,18 @@ def startup():
     if cur.fetchone()[0] == 0:
         for q in QUESTIONS:
             cur.execute(
-                "INSERT INTO questions (subject, topic, question, choices, answer, source) "
-                "VALUES (?, ?, ?, ?, ?, 'static')",
+                "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
+                "VALUES (?, ?, ?, ?, ?, 'static', 4)",
                 (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"]),
             )
 
     conn.commit()
     conn.close()
+
+
+def _get_grade_level(cur) -> int:
+    cur.execute("SELECT grade_level FROM app_settings WHERE id = 1")
+    return cur.fetchone()[0]
 
 
 def _question_by_id(cur, qid: int) -> dict:
@@ -151,14 +177,14 @@ def _subject_for_topic(topic: str) -> str:
     return "unknown"
 
 
-def _sample_from_bank(cur, topic: str, count: int) -> list[int]:
-    cur.execute("SELECT id FROM questions WHERE topic = ?", (topic,))
+def _sample_from_bank(cur, topic: str, count: int, grade: int) -> list[int]:
+    cur.execute("SELECT id FROM questions WHERE topic = ? AND grade = ?", (topic, grade))
     pool = [row[0] for row in cur.fetchall()]
     count = min(count, len(pool))
     return random.sample(pool, count) if count else []
 
 
-def _generate_daily_set(cur) -> list[int]:
+def _generate_daily_set(cur, grade: int) -> list[int]:
     weights = _topic_weights(cur)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
@@ -169,7 +195,7 @@ def _generate_daily_set(cur) -> list[int]:
     ]
 
     try:
-        generated = generate_questions(topic_counts_for_prompt)
+        generated = generate_questions(topic_counts_for_prompt, grade)
     except GenerationError:
         generated = None  # fall back to sampling the accumulated bank below
 
@@ -183,35 +209,39 @@ def _generate_daily_set(cur) -> list[int]:
         for topic, count in counts.items():
             for q in by_topic.get(topic, [])[:count]:
                 cur.execute(
-                    "INSERT INTO questions (subject, topic, question, choices, answer, source) "
-                    "VALUES (?, ?, ?, ?, ?, 'generated')",
-                    (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"]),
+                    "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
+                    "VALUES (?, ?, ?, ?, ?, 'generated', ?)",
+                    (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"], grade),
                 )
                 selected.append(cur.lastrowid)
                 remaining_counts[topic] -= 1
 
     # Fill any shortfall (generation unavailable/failed, or returned fewer than
-    # asked for a topic) from the accumulated bank (static + previously generated).
+    # asked for a topic) from the accumulated bank (static + previously generated)
+    # for this grade. Note: the static starter bank is 4th-grade only, so a
+    # shortfall at another grade can come back short until enough questions
+    # have accumulated for it via live generation.
     for topic, count in remaining_counts.items():
         if count > 0:
-            selected.extend(_sample_from_bank(cur, topic, count))
+            selected.extend(_sample_from_bank(cur, topic, count, grade))
 
     random.shuffle(selected)
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int]]:
-    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ?", (target_date,))
+def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int], int]:
+    cur.execute("SELECT id, question_ids, grade FROM daily_sets WHERE date = ?", (target_date,))
     row = cur.fetchone()
     if row is None:
-        question_ids = _generate_daily_set(cur)
+        grade = _get_grade_level(cur)
+        question_ids = _generate_daily_set(cur, grade)
         cur.execute(
-            "INSERT INTO daily_sets (date, question_ids) VALUES (?, ?)",
-            (target_date, json.dumps(question_ids)),
+            "INSERT INTO daily_sets (date, question_ids, grade) VALUES (?, ?, ?)",
+            (target_date, json.dumps(question_ids), grade),
         )
-        return cur.lastrowid, question_ids
-    daily_set_id, question_ids_json = row
-    return daily_set_id, json.loads(question_ids_json)
+        return cur.lastrowid, question_ids, grade
+    daily_set_id, question_ids_json, grade = row
+    return daily_set_id, json.loads(question_ids_json), grade
 
 
 @app.get("/daily-set")
@@ -220,7 +250,7 @@ def get_daily_set(for_date: str = None):
     conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids = _get_or_create_daily_set(cur, target_date)
+    daily_set_id, question_ids, grade = _get_or_create_daily_set(cur, target_date)
     conn.commit()
 
     questions = []
@@ -236,7 +266,7 @@ def get_daily_set(for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "daily_set_id": daily_set_id, "questions": questions}
+    return {"date": target_date, "daily_set_id": daily_set_id, "grade": grade, "questions": questions}
 
 
 @app.get("/answer-key")
@@ -245,7 +275,7 @@ def get_answer_key(for_date: str = None):
     conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids = _get_or_create_daily_set(cur, target_date)
+    _, question_ids, grade = _get_or_create_daily_set(cur, target_date)
     conn.commit()
 
     questions = []
@@ -262,7 +292,52 @@ def get_answer_key(for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "questions": questions}
+    return {"date": target_date, "grade": grade, "questions": questions}
+
+
+@app.get("/settings")
+def get_settings():
+    conn = get_db()
+    cur = conn.cursor()
+    grade_level = _get_grade_level(cur)
+    conn.close()
+    return {"grade_level": grade_level}
+
+
+@app.post("/settings")
+def update_settings(body: dict):
+    grade_level = body.get("grade_level")
+    if not isinstance(grade_level, int) or not (1 <= grade_level <= 12):
+        raise HTTPException(status_code=400, detail="grade_level must be an integer between 1 and 12.")
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("UPDATE app_settings SET grade_level = ? WHERE id = 1", (grade_level,))
+
+    # Apply the new grade to today's set immediately, not just future days: if
+    # today's set exists but hasn't been graded yet, regenerate it at the new
+    # grade. If it's already been graded, leave it alone so we don't wipe
+    # today's recorded results.
+    today = date.today().isoformat()
+    today_status = "no_set_yet"
+    cur.execute("SELECT id, grade FROM daily_sets WHERE date = ?", (today,))
+    row = cur.fetchone()
+    if row is not None:
+        daily_set_id, existing_grade = row
+        if existing_grade == grade_level:
+            today_status = "unchanged"
+        else:
+            cur.execute("SELECT COUNT(*) FROM results WHERE daily_set_id = ?", (daily_set_id,))
+            already_graded = cur.fetchone()[0] > 0
+            if already_graded:
+                today_status = "already_graded"
+            else:
+                cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
+                _get_or_create_daily_set(cur, today)
+                today_status = "regenerated"
+
+    conn.commit()
+    conn.close()
+    return {"grade_level": grade_level, "today_status": today_status}
 
 
 @app.post("/grade")
