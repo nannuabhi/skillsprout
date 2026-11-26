@@ -25,7 +25,7 @@ app.add_middleware(
 
 DB = "skillsprout.db"
 DAILY_SET_SIZE = 18  # within the requested 15-20 range
-RECENT_SETS_FOR_WEIGHTING = 3  # "last 2-3 tests"
+RECENT_SETS_FOR_WEIGHTING = 3  # "last 2-3 days" with graded results (all rounds merged per day)
 MIN_TOPIC_WEIGHT = 0.15  # floor so even mastered topics still get reviewed sometimes
 MIN_BANK_PER_TOPIC = 10  # below this, top up that topic/grade in the background
 REPLENISH_BATCH_SIZE = 10  # how many questions a background top-up generates at once
@@ -59,10 +59,12 @@ def startup():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS daily_sets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT UNIQUE NOT NULL,
+            date TEXT NOT NULL,
+            round INTEGER NOT NULL DEFAULT 0,
             question_ids TEXT NOT NULL,
             grade INTEGER NOT NULL DEFAULT 4,
-            subjects TEXT NOT NULL DEFAULT '["math","science","english"]'
+            subjects TEXT NOT NULL DEFAULT '["math","science","english"]',
+            UNIQUE(date, round)
         )
     """)
     cur.execute("""
@@ -97,6 +99,35 @@ def startup():
             cur.execute(ddl)
         except sqlite3.OperationalError:
             pass  # column already exists
+
+    # One-time migration: daily_sets used to have a bare UNIQUE(date) - one set
+    # per day, period. Supporting extra practice rounds needs multiple rows
+    # per date, so the constraint has to become UNIQUE(date, round). SQLite
+    # can't ALTER a table's constraints in place, so this detects the old
+    # shape (no `round` column) and rebuilds the table - run after the
+    # ADD COLUMN migrations above so grade/subjects are already present on the
+    # old table whichever state it was in. Existing rows become round 0
+    # (today's normal set).
+    cur.execute("PRAGMA table_info(daily_sets)")
+    daily_sets_columns = [row[1] for row in cur.fetchall()]
+    if "round" not in daily_sets_columns:
+        cur.execute("ALTER TABLE daily_sets RENAME TO daily_sets_old")
+        cur.execute("""
+            CREATE TABLE daily_sets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                round INTEGER NOT NULL DEFAULT 0,
+                question_ids TEXT NOT NULL,
+                grade INTEGER NOT NULL DEFAULT 4,
+                subjects TEXT NOT NULL DEFAULT '["math","science","english"]',
+                UNIQUE(date, round)
+            )
+        """)
+        cur.execute("""
+            INSERT INTO daily_sets (id, date, round, question_ids, grade, subjects)
+            SELECT id, date, 0, question_ids, grade, subjects FROM daily_sets_old
+        """)
+        cur.execute("DROP TABLE daily_sets_old")
 
     cur.execute("INSERT OR IGNORE INTO app_settings (id, grade_level) VALUES (1, 4)")
 
@@ -135,24 +166,29 @@ def _question_by_id(cur, qid: int) -> dict:
 
 
 def _recent_topic_accuracy(cur) -> dict:
-    """Accuracy per topic across the most recent RECENT_SETS_FOR_WEIGHTING graded
-    daily sets. A topic with no results in that window is left out of the dict
-    entirely (caller treats that as 'no data yet')."""
+    """Accuracy per topic across the most recent RECENT_SETS_FOR_WEIGHTING
+    *calendar days* that have any graded results - merging every round from
+    the same day (the main set and any bonus practice rounds) into one day's
+    data, so a single day with extra practice rounds can't crowd out the last
+    few actual days of trend. A topic with no results in that window is left
+    out of the dict entirely (caller treats that as 'no data yet')."""
     cur.execute("""
-        SELECT id FROM daily_sets
-        WHERE id IN (SELECT DISTINCT daily_set_id FROM results)
-        ORDER BY date DESC LIMIT ?
+        SELECT DISTINCT ds.date FROM daily_sets ds
+        WHERE ds.id IN (SELECT DISTINCT daily_set_id FROM results)
+        ORDER BY ds.date DESC LIMIT ?
     """, (RECENT_SETS_FOR_WEIGHTING,))
-    recent_set_ids = [row[0] for row in cur.fetchall()]
-    if not recent_set_ids:
+    recent_dates = [row[0] for row in cur.fetchall()]
+    if not recent_dates:
         return {}
 
-    placeholders = ",".join("?" for _ in recent_set_ids)
+    placeholders = ",".join("?" for _ in recent_dates)
     cur.execute(f"""
-        SELECT topic, SUM(correct), COUNT(*) FROM results
-        WHERE daily_set_id IN ({placeholders})
-        GROUP BY topic
-    """, recent_set_ids)
+        SELECT r.topic, SUM(r.correct), COUNT(*)
+        FROM results r
+        JOIN daily_sets ds ON ds.id = r.daily_set_id
+        WHERE ds.date IN ({placeholders})
+        GROUP BY r.topic
+    """, recent_dates)
 
     accuracy = {}
     for topic, correct_sum, total in cur.fetchall():
@@ -287,29 +323,34 @@ def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: 
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks) -> tuple[int, list[int], int, list[str]]:
-    cur.execute("SELECT id, question_ids, grade, subjects FROM daily_sets WHERE date = ?", (target_date,))
+def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str]]:
+    cur.execute("SELECT id, question_ids, grade, subjects FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
         question_ids = _generate_daily_set(cur, grade, subjects, background_tasks)
         cur.execute(
-            "INSERT INTO daily_sets (date, question_ids, grade, subjects) VALUES (?, ?, ?, ?)",
-            (target_date, json.dumps(question_ids), grade, json.dumps(subjects)),
+            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects) VALUES (?, ?, ?, ?, ?)",
+            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects)),
         )
         return cur.lastrowid, question_ids, grade, subjects
     daily_set_id, question_ids_json, grade, subjects_json = row
     return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json)
 
 
+def _next_round(cur, target_date: str) -> int:
+    cur.execute("SELECT COALESCE(MAX(round), -1) FROM daily_sets WHERE date = ?", (target_date,))
+    return cur.fetchone()[0] + 1
+
+
 @app.get("/daily-set")
-def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None):
+def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks)
+    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -325,16 +366,16 @@ def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
+    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
 
 
 @app.get("/answer-key")
-def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None):
+def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks)
+    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -351,7 +392,48 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "grade": grade, "subjects": subjects, "questions": questions}
+    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "questions": questions}
+
+
+@app.get("/daily-set/rounds")
+def get_rounds(for_date: str = None):
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT round FROM daily_sets WHERE date = ? ORDER BY round", (target_date,))
+    rounds = [row[0] for row in cur.fetchall()]
+    conn.close()
+    return {"date": target_date, "rounds": rounds}
+
+
+@app.post("/daily-set/extra")
+def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None):
+    """Manually generate an additional practice round for a date (beyond the
+    one default daily set), e.g. for a parent who wants to give the kid more
+    practice on a given day. Uses the same adaptive bank-sampling as the main
+    set - bonus rounds are full-strength practice, not a special reduced mode."""
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    next_round = _next_round(cur, target_date)
+    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
+    conn.commit()
+
+    questions = []
+    for i, qid in enumerate(question_ids):
+        q = _question_by_id(cur, qid)
+        questions.append({
+            "number": i + 1,
+            "id": qid,
+            "subject": q["subject"],
+            "topic": q["topic"],
+            "question": q["question"],
+            "choices": q["choices"],
+        })
+
+    conn.close()
+    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
 
 
 @app.get("/settings")
@@ -365,14 +447,14 @@ def get_settings():
 
 
 def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], background_tasks: BackgroundTasks) -> str:
-    """Apply newly-saved settings to today's set immediately, not just future
-    days: if today's set exists but hasn't been graded yet, regenerate it with
-    the new grade/subjects. If it's already been graded, leave it alone so we
-    don't wipe today's recorded results. Regeneration now only ever samples
-    the existing bank (see _generate_daily_set), so this is fast - no live API
-    call blocks the response."""
+    """Apply newly-saved settings to today's *main* set (round 0) immediately,
+    not just future days: if it exists but hasn't been graded yet, regenerate
+    it with the new grade/subjects. If it's already been graded, leave it
+    alone so we don't wipe today's recorded results. Any bonus rounds for
+    today are untouched either way - they're historical practice records, not
+    something a later settings change should silently regenerate."""
     today = date.today().isoformat()
-    cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ?", (today,))
+    cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ? AND round = 0", (today,))
     row = cur.fetchone()
     if row is None:
         return "no_set_yet"
@@ -415,16 +497,16 @@ def update_settings(body: dict, background_tasks: BackgroundTasks):
 
 
 @app.post("/grade")
-async def grade(for_date: str = None, files: list[UploadFile] = File(...)):
+async def grade(for_date: str = None, round: int = 0, files: list[UploadFile] = File(...)):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
 
-    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ?", (target_date,))
+    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
         conn.close()
-        raise HTTPException(status_code=404, detail=f"No daily set exists for {target_date} yet.")
+        raise HTTPException(status_code=404, detail=f"No daily set exists for {target_date} (round {round}) yet.")
     daily_set_id, question_ids_json = row
     question_ids = json.loads(question_ids_json)
 
@@ -475,7 +557,7 @@ async def grade(for_date: str = None, files: list[UploadFile] = File(...)):
 
     total = len(results_out)
     correct = sum(1 for r in results_out if r["correct"])
-    return {"date": target_date, "score": f"{correct}/{total}", "results": results_out}
+    return {"date": target_date, "round": round, "score": f"{correct}/{total}", "results": results_out}
 
 
 @app.get("/performance")

@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { API_BASE } from "./api";
 import type { GradeResponse } from "./api";
+import RoundTabs from "./RoundTabs";
 
 export default function SubmitAnswerSheet() {
   const [files, setFiles] = useState<File[]>([]);
+  const [selectedRound, setSelectedRound] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<GradeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +22,7 @@ export default function SubmitAnswerSheet() {
     try {
       const formData = new FormData();
       for (const f of files) formData.append("files", f);
-      const res = await fetch(`${API_BASE}/grade`, { method: "POST", body: formData });
+      const res = await fetch(`${API_BASE}/grade?round=${selectedRound}`, { method: "POST", body: formData });
       if (!res.ok) {
         const body = await res.json().catch(() => ({ detail: res.statusText }));
         throw new Error(body.detail || "Grading failed");
@@ -40,6 +42,7 @@ export default function SubmitAnswerSheet() {
         Take clear photos of the completed answer sheet, one per page (good lighting, answers
         legible), in order, then submit them together for grading.
       </p>
+      <RoundTabs selectedRound={selectedRound} onSelectRound={setSelectedRound} />
       <input
         type="file"
         accept="image/*"

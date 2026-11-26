@@ -13,10 +13,16 @@ export interface Question {
 
 export interface DailySet {
   date: string;
+  round: number;
   daily_set_id: number;
   grade: number;
   subjects: string[];
   questions: Question[];
+}
+
+export interface Rounds {
+  date: string;
+  rounds: number[];
 }
 
 export interface GradeResult {
@@ -32,6 +38,7 @@ export interface GradeResult {
 
 export interface GradeResponse {
   date: string;
+  round: number;
   score: string;
   results: GradeResult[];
 }
@@ -48,6 +55,7 @@ export interface AnswerKeyQuestion {
 
 export interface AnswerKey {
   date: string;
+  round: number;
   grade: number;
   subjects: string[];
   questions: AnswerKeyQuestion[];

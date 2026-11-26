@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./api";
 import type { DailySet } from "./api";
 import { DAILY_SET_CHANGED_EVENT } from "./SettingsBar";
+import RoundTabs from "./RoundTabs";
 
 const SUBJECT_LABELS: Record<string, string> = {
   math: "Math",
@@ -20,11 +21,12 @@ function localDateString(d: Date): string {
 export default function TodaysQuestions() {
   const [dailySet, setDailySet] = useState<DailySet | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedRound, setSelectedRound] = useState(0);
   const currentDateRef = useRef<string | null>(null);
 
   useEffect(() => {
     const fetchToday = () => {
-      fetch(`${API_BASE}/daily-set`)
+      fetch(`${API_BASE}/daily-set?round=${selectedRound}`)
         .then(res => res.json())
         .then((data: DailySet) => {
           currentDateRef.current = data.date;
@@ -44,6 +46,7 @@ export default function TodaysQuestions() {
       if (document.visibilityState === "visible") {
         const todayStr = localDateString(new Date());
         if (currentDateRef.current && currentDateRef.current !== todayStr) {
+          setSelectedRound(0); // a new day always starts back on the main set
           fetchToday();
         }
       }
@@ -55,15 +58,19 @@ export default function TodaysQuestions() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener(DAILY_SET_CHANGED_EVENT, fetchToday);
     };
-  }, []);
+  }, [selectedRound]);
 
   if (error) return <p className="error">{error}</p>;
   if (!dailySet) return <p>Loading today's questions...</p>;
 
   return (
     <div className="questions-sheet">
+      <RoundTabs selectedRound={selectedRound} onSelectRound={setSelectedRound} showCreateButton />
       <div className="questions-header">
-        <h2>Today's Questions — {dailySet.date} (Grade {dailySet.grade})</h2>
+        <h2>
+          Today's Questions — {dailySet.date} (Grade {dailySet.grade})
+          {dailySet.round > 0 && ` — Extra Set ${dailySet.round}`}
+        </h2>
         <button className="no-print" onClick={() => window.print()}>Print</button>
       </div>
       <p className="hint no-print">

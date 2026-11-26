@@ -32,13 +32,27 @@ export default function SettingsBar() {
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/settings`)
-      .then(res => res.json())
-      .then((data: Settings) => {
-        setGradeLevel(data.grade_level);
-        setSubjects(data.subjects);
-      })
-      .catch(() => {});
+    const fetchSettings = () => {
+      fetch(`${API_BASE}/settings`)
+        .then(res => res.json())
+        .then((data: Settings) => {
+          setGradeLevel(data.grade_level);
+          setSubjects(data.subjects);
+        })
+        .catch(() => {});
+    };
+
+    fetchSettings();
+
+    // The displayed pills must never silently drift from what's actually
+    // saved server-side - it could change from another device, another tab,
+    // or (as happened once) a debugging session touching the shared backend.
+    // Re-sync whenever this tab regains focus.
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") fetchSettings();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, []);
 
   const save = async (nextGrade: number, nextSubjects: string[]) => {
