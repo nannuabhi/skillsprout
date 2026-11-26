@@ -2,7 +2,16 @@
 
 Deferred features, raised but intentionally not built yet. When one of these ships, move its entry into [CHANGELOG.md](CHANGELOG.md) under `[Unreleased]` and remove it from here.
 
-## 1. Scale to multiple users (server, hosting, DB)
+## 1. Topic-level filter within a subject
+
+The existing subject filter (Math/Science/English pills) only narrows at the subject level. A parent might want to drill further within a subject - e.g. within Math, only practice Geometry and Fractions, or only Algebra/LCM/HCF, rather than every Math topic.
+
+Touches:
+- **Settings/schema**: `app_settings`/`daily_sets` would need a `topics` field alongside `subjects` (a selected subset of `TOPICS`, defaulting to "all topics within the selected subjects" so it stays backward-compatible with the existing subject-only filter). `_topic_weights` in `main.py` would restrict `allowed_topics` to this subset instead of "every topic whose subject is in `subjects`".
+- **Frontend**: a drill-down from the existing subject pills feels like the natural fit (e.g. expand a subject to show its topic checkboxes) rather than a wholly separate control, so topic selection stays scoped to the subjects already chosen.
+- **New topics don't exist yet.** The current topic list (`TOPICS` in `question_bank.py`) is 4th-grade-shaped (fractions, geometry, place_value, multiplication_division, measurement_data for Math, etc.) - it has no Algebra/LCM/HCF. Since the grade-level dropdown already scales difficulty per grade, adding higher-grade-appropriate topics raises a real design question worth deciding deliberately rather than guessing: a fixed hardcoded topic list per grade (more predictable, more upfront work to maintain), vs. asking the generation prompt to work from a broader/looser topic concept per grade (more flexible, less precise control over exactly what shows up in the filter UI).
+
+## 2. Scale to multiple users (server, hosting, DB)
 
 Right now the app assumes exactly one student and one family, running entirely on one Mac, reachable only on the home LAN while that Mac is awake. Turning this into something other families could use (or even just supporting more than one kid in this household) is a much bigger architectural shift than the other items above, worth thinking through deliberately rather than bolting on:
 
