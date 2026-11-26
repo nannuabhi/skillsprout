@@ -1,0 +1,105 @@
+import { useEffect, useState } from "react";
+import { API_BASE } from "./api";
+import type { Settings } from "./api";
+
+const GRADE_OPTIONS = [3, 4, 5, 6, 7, 8];
+const SUBJECT_OPTIONS: { key: string; label: string }[] = [
+  { key: "math", label: "Math" },
+  { key: "science", label: "Science" },
+  { key: "english", label: "English" },
+];
+
+interface SettingsUpdateResponse extends Settings {
+  today_status: "no_set_yet" | "unchanged" | "already_graded" | "regenerated";
+}
+
+const STATUS_MESSAGES: Record<SettingsUpdateResponse["today_status"], string | null> = {
+  no_set_yet: "Saved — today's questions will use this.",
+  unchanged: null,
+  already_graded: "Saved — today's sheet was already graded, so today's set stays as-is. Applies from tomorrow.",
+  regenerated: "Saved — today's questions have been regenerated.",
+};
+
+export default function SettingsBar() {
+  const [gradeLevel, setGradeLevel] = useState<number | null>(null);
+  const [subjects, setSubjects] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/settings`)
+      .then(res => res.json())
+      .then((data: Settings) => {
+        setGradeLevel(data.grade_level);
+        setSubjects(data.subjects);
+      })
+      .catch(() => {});
+  }, []);
+
+  const save = async (nextGrade: number, nextSubjects: string[]) => {
+    setGradeLevel(nextGrade);
+    setSubjects(nextSubjects);
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await fetch(`${API_BASE}/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ grade_level: nextGrade, subjects: nextSubjects }),
+      });
+      const data: SettingsUpdateResponse = await res.json();
+      setMessage(STATUS_MESSAGES[data.today_status]);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const onGradeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    if (!subjects) return;
+    save(Number(e.target.value), subjects);
+  };
+
+  const toggleSubject = (key: string) => {
+    if (gradeLevel === null || !subjects) return;
+    const already = subjects.includes(key);
+    if (already && subjects.length === 1) return; // keep at least one subject selected
+    const next = already ? subjects.filter(s => s !== key) : [...subjects, key];
+    save(gradeLevel, next);
+  };
+
+  if (gradeLevel === null || !subjects) return null;
+
+  return (
+    <div className="settings-bar no-print">
+      <div className="settings-row">
+        <label className="grade-selector">
+          <span className="grade-selector-label">Grade</span>
+          <select value={gradeLevel} onChange={onGradeChange} disabled={saving}>
+            {GRADE_OPTIONS.map(g => (
+              <option key={g} value={g}>{g}</option>
+            ))}
+          </select>
+        </label>
+        <div className="subject-filter">
+          {SUBJECT_OPTIONS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              className={subjects.includes(key) ? "active" : ""}
+              onClick={() => toggleSubject(key)}
+              disabled={saving}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {saving && (
+        <span className="settings-note">
+          Saving — if today's set needs to be regenerated this can take up to 30 seconds...
+        </span>
+      )}
+      {!saving && message && <span className="settings-note">{message}</span>}
+    </div>
+  );
+}

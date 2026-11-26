@@ -63,11 +63,15 @@ def generate_questions(topic_counts: list[dict], grade: int = 4) -> list[dict]:
     prompt = _build_prompt(topic_counts, grade)
 
     try:
-        response = client.messages.create(
+        # Streamed rather than a single blocking create() call: a full 18-question
+        # batch at max_tokens=8000 takes ~20-35s, and non-streaming requests at
+        # that size risk client/proxy timeouts.
+        with client.messages.stream(
             model=GENERATION_MODEL,
             max_tokens=8000,
             messages=[{"role": "user", "content": prompt}],
-        )
+        ) as stream:
+            response = stream.get_final_message()
     except anthropic.APIError as e:
         raise GenerationError(f"Claude API error while generating questions: {e}")
 

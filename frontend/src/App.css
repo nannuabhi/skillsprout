@@ -17,12 +17,20 @@
   gap: 8px;
 }
 
-.grade-selector-wrap {
+.settings-bar {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-  max-width: 220px;
+  max-width: 320px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .grade-selector {
@@ -75,7 +83,34 @@
   opacity: 0.7;
 }
 
-.grade-selector-note {
+.subject-filter {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.subject-filter button {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+  background: #f7f7f7;
+  color: #555;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subject-filter button.active {
+  background: #2f7a3d;
+  color: white;
+  border-color: #2f7a3d;
+}
+
+.subject-filter button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.settings-note {
   font-size: 12px;
   color: #2f7a3d;
   text-align: right;

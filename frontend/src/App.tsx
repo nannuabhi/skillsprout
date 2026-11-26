@@ -4,7 +4,7 @@ import TodaysQuestions from "./TodaysQuestions";
 import SubmitAnswerSheet from "./SubmitAnswerSheet";
 import Progress from "./Progress";
 import AnswerKey from "./AnswerKey";
-import GradeSelector from "./GradeSelector";
+import SettingsBar from "./SettingsBar";
 
 type Tab = "questions" | "submit" | "progress" | "answerKey";
 
@@ -16,7 +16,7 @@ function App() {
       <header className="app-header">
         <div className="app-header-top">
           <h1>Skill Sprout</h1>
-          <GradeSelector />
+          <SettingsBar />
         </div>
         <nav className="tabs">
           <button className={tab === "questions" ? "active" : ""} onClick={() => setTab("questions")}>

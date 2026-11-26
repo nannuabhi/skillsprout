@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 
-from question_bank import QUESTIONS, TOPICS
+from question_bank import QUESTIONS, TOPICS, SUBJECTS
 from grading import grade_answer_sheet, GradingError
 from generation import generate_questions, GenerationError
 
@@ -55,7 +55,8 @@ def startup():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             date TEXT UNIQUE NOT NULL,
             question_ids TEXT NOT NULL,
-            grade INTEGER NOT NULL DEFAULT 4
+            grade INTEGER NOT NULL DEFAULT 4,
+            subjects TEXT NOT NULL DEFAULT '["math","science","english"]'
         )
     """)
     cur.execute("""
@@ -73,7 +74,8 @@ def startup():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
-            grade_level INTEGER NOT NULL DEFAULT 4
+            grade_level INTEGER NOT NULL DEFAULT 4,
+            subjects TEXT NOT NULL DEFAULT '["math","science","english"]'
         )
     """)
 
@@ -82,6 +84,8 @@ def startup():
     for ddl in (
         "ALTER TABLE questions ADD COLUMN grade INTEGER NOT NULL DEFAULT 4",
         "ALTER TABLE daily_sets ADD COLUMN grade INTEGER NOT NULL DEFAULT 4",
+        "ALTER TABLE daily_sets ADD COLUMN subjects TEXT NOT NULL DEFAULT '[\"math\",\"science\",\"english\"]'",
+        "ALTER TABLE app_settings ADD COLUMN subjects TEXT NOT NULL DEFAULT '[\"math\",\"science\",\"english\"]'",
     ):
         try:
             cur.execute(ddl)
@@ -108,6 +112,11 @@ def startup():
 def _get_grade_level(cur) -> int:
     cur.execute("SELECT grade_level FROM app_settings WHERE id = 1")
     return cur.fetchone()[0]
+
+
+def _get_subjects(cur) -> list[str]:
+    cur.execute("SELECT subjects FROM app_settings WHERE id = 1")
+    return json.loads(cur.fetchone()[0])
 
 
 def _question_by_id(cur, qid: int) -> dict:
@@ -145,10 +154,11 @@ def _recent_topic_accuracy(cur) -> dict:
     return accuracy
 
 
-def _topic_weights(cur) -> dict:
+def _topic_weights(cur, subjects: list[str]) -> dict:
     accuracy = _recent_topic_accuracy(cur)
+    allowed_topics = [t for t in TOPICS if _subject_for_topic(t) in subjects]
     raw_weights = {}
-    for topic in TOPICS:
+    for topic in allowed_topics:
         if topic in accuracy:
             # Lower accuracy -> higher weight (more practice), floored so
             # mastered topics are still sampled occasionally for review.
@@ -184,8 +194,8 @@ def _sample_from_bank(cur, topic: str, count: int, grade: int) -> list[int]:
     return random.sample(pool, count) if count else []
 
 
-def _generate_daily_set(cur, grade: int) -> list[int]:
-    weights = _topic_weights(cur)
+def _generate_daily_set(cur, grade: int, subjects: list[str]) -> list[int]:
+    weights = _topic_weights(cur, subjects)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
 
@@ -229,19 +239,20 @@ def _generate_daily_set(cur, grade: int) -> list[int]:
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int], int]:
-    cur.execute("SELECT id, question_ids, grade FROM daily_sets WHERE date = ?", (target_date,))
+def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int], int, list[str]]:
+    cur.execute("SELECT id, question_ids, grade, subjects FROM daily_sets WHERE date = ?", (target_date,))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
-        question_ids = _generate_daily_set(cur, grade)
+        subjects = _get_subjects(cur)
+        question_ids = _generate_daily_set(cur, grade, subjects)
         cur.execute(
-            "INSERT INTO daily_sets (date, question_ids, grade) VALUES (?, ?, ?)",
-            (target_date, json.dumps(question_ids), grade),
+            "INSERT INTO daily_sets (date, question_ids, grade, subjects) VALUES (?, ?, ?, ?)",
+            (target_date, json.dumps(question_ids), grade, json.dumps(subjects)),
         )
-        return cur.lastrowid, question_ids, grade
-    daily_set_id, question_ids_json, grade = row
-    return daily_set_id, json.loads(question_ids_json), grade
+        return cur.lastrowid, question_ids, grade, subjects
+    daily_set_id, question_ids_json, grade, subjects_json = row
+    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json)
 
 
 @app.get("/daily-set")
@@ -250,7 +261,7 @@ def get_daily_set(for_date: str = None):
     conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade = _get_or_create_daily_set(cur, target_date)
+    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date)
     conn.commit()
 
     questions = []
@@ -266,7 +277,7 @@ def get_daily_set(for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "daily_set_id": daily_set_id, "grade": grade, "questions": questions}
+    return {"date": target_date, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
 
 
 @app.get("/answer-key")
@@ -275,7 +286,7 @@ def get_answer_key(for_date: str = None):
     conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids, grade = _get_or_create_daily_set(cur, target_date)
+    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date)
     conn.commit()
 
     questions = []
@@ -292,7 +303,7 @@ def get_answer_key(for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "grade": grade, "questions": questions}
+    return {"date": target_date, "grade": grade, "subjects": subjects, "questions": questions}
 
 
 @app.get("/settings")
@@ -300,44 +311,57 @@ def get_settings():
     conn = get_db()
     cur = conn.cursor()
     grade_level = _get_grade_level(cur)
+    subjects = _get_subjects(cur)
     conn.close()
-    return {"grade_level": grade_level}
+    return {"grade_level": grade_level, "subjects": subjects}
+
+
+def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
+    """Apply newly-saved settings to today's set immediately, not just future
+    days: if today's set exists but hasn't been graded yet, regenerate it with
+    the new grade/subjects. If it's already been graded, leave it alone so we
+    don't wipe today's recorded results."""
+    today = date.today().isoformat()
+    cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ?", (today,))
+    row = cur.fetchone()
+    if row is None:
+        return "no_set_yet"
+
+    daily_set_id, existing_grade, existing_subjects_json = row
+    existing_subjects = json.loads(existing_subjects_json)
+    if existing_grade == grade_level and sorted(existing_subjects) == sorted(subjects):
+        return "unchanged"
+
+    cur.execute("SELECT COUNT(*) FROM results WHERE daily_set_id = ?", (daily_set_id,))
+    already_graded = cur.fetchone()[0] > 0
+    if already_graded:
+        return "already_graded"
+
+    cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
+    _get_or_create_daily_set(cur, today)
+    return "regenerated"
 
 
 @app.post("/settings")
 def update_settings(body: dict):
     grade_level = body.get("grade_level")
+    subjects = body.get("subjects")
+
     if not isinstance(grade_level, int) or not (1 <= grade_level <= 12):
         raise HTTPException(status_code=400, detail="grade_level must be an integer between 1 and 12.")
+    if not isinstance(subjects, list) or not subjects or not all(s in SUBJECTS for s in subjects):
+        raise HTTPException(status_code=400, detail=f"subjects must be a non-empty list from {SUBJECTS}.")
+
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("UPDATE app_settings SET grade_level = ? WHERE id = 1", (grade_level,))
-
-    # Apply the new grade to today's set immediately, not just future days: if
-    # today's set exists but hasn't been graded yet, regenerate it at the new
-    # grade. If it's already been graded, leave it alone so we don't wipe
-    # today's recorded results.
-    today = date.today().isoformat()
-    today_status = "no_set_yet"
-    cur.execute("SELECT id, grade FROM daily_sets WHERE date = ?", (today,))
-    row = cur.fetchone()
-    if row is not None:
-        daily_set_id, existing_grade = row
-        if existing_grade == grade_level:
-            today_status = "unchanged"
-        else:
-            cur.execute("SELECT COUNT(*) FROM results WHERE daily_set_id = ?", (daily_set_id,))
-            already_graded = cur.fetchone()[0] > 0
-            if already_graded:
-                today_status = "already_graded"
-            else:
-                cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
-                _get_or_create_daily_set(cur, today)
-                today_status = "regenerated"
-
+    cur.execute(
+        "UPDATE app_settings SET grade_level = ?, subjects = ? WHERE id = 1",
+        (grade_level, json.dumps(subjects)),
+    )
+    today_status = _apply_settings_to_today(cur, grade_level, subjects)
     conn.commit()
     conn.close()
-    return {"grade_level": grade_level, "today_status": today_status}
+    return {"grade_level": grade_level, "subjects": subjects, "today_status": today_status}
 
 
 @app.post("/grade")
