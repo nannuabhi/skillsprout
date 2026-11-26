@@ -4,7 +4,7 @@ All notable changes to Skill Sprout are tracked here. Format loosely follows [Ke
 
 ## [Unreleased]
 
-Completed since 1.0.0, not yet tagged as a release:
+## [1.1.0] - 2026-11-25
 
 - Manual extra practice sets: a "+ Extra Set" pill on Today's Questions lets a parent generate additional bonus rounds beyond the one default daily set, using the same adaptive bank-sampling as the main set. `daily_sets` moved from one row per day to one per (date, round); `/daily-set`, `/answer-key`, and `/grade` all take an optional `round` param. Bonus rounds feed the adaptive weighting (more data is better signal), but the "recent performance" window changed from "last N graded sets" to "last N calendar days with graded results" so a single heavy day of bonus practice can't crowd out the actual multi-day trend. Any "Extra N" round can be removed again (a small "×" on its pill, with confirmation) via `DELETE /daily-set` — the main set can't be removed this way. Also fixed a settings-drift bug this surfaced: the Settings bar only fetched its state once on mount, so it could silently show stale pills if the real setting changed elsewhere — it now re-syncs whenever the tab regains focus.
 - Mobile answer-sheet upload now shows the full Photos/Files picker instead of jumping straight to the camera (removed the `capture="environment"` attribute that was forcing camera-only on mobile browsers).
