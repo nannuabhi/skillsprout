@@ -10,14 +10,13 @@ const SUBJECT_OPTIONS: { key: string; label: string }[] = [
 ];
 
 interface SettingsUpdateResponse extends Settings {
-  today_status: "no_set_yet" | "unchanged" | "already_graded" | "regenerated";
+  today_status: "no_set_yet" | "unchanged" | "locked";
 }
 
 const STATUS_MESSAGES: Record<SettingsUpdateResponse["today_status"], string | null> = {
   no_set_yet: "Saved — today's questions will use this.",
   unchanged: null,
-  already_graded: "Saved — today's sheet was already graded, so today's set stays as-is. Applies from tomorrow.",
-  regenerated: "Saved — today's questions have been updated.",
+  locked: "Saved — today's set already exists, so it stays as-is (once a day's questions are shown, they're never changed, even before grading). This applies starting tomorrow.",
 };
 
 // Lets an already-open Today's Questions / Answer Key page know to refetch,
@@ -68,9 +67,6 @@ export default function SettingsBar() {
       });
       const data: SettingsUpdateResponse = await res.json();
       setMessage(STATUS_MESSAGES[data.today_status]);
-      if (data.today_status === "regenerated") {
-        window.dispatchEvent(new CustomEvent(DAILY_SET_CHANGED_EVENT));
-      }
     } finally {
       setSaving(false);
     }

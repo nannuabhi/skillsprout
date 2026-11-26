@@ -490,36 +490,35 @@ def get_settings():
     return {"grade_level": grade_level, "subjects": subjects}
 
 
-def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], background_tasks: BackgroundTasks) -> str:
-    """Apply newly-saved settings to today's *main* set (round 0) immediately,
-    not just future days: if it exists but hasn't been graded yet, regenerate
-    it with the new grade/subjects. If it's already been graded, leave it
-    alone so we don't wipe today's recorded results. Any bonus rounds for
-    today are untouched either way - they're historical practice records, not
-    something a later settings change should silently regenerate."""
+def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
+    """New settings take effect the moment a day's main set (round 0) is first
+    created - whatever grade/subjects are current at that moment, via
+    _get_or_create_daily_set. They do NOT retroactively change a set that
+    already exists for today, graded or not: once a set exists, a parent may
+    already have viewed or printed it, and a kid may already be answering it
+    on paper - there's no way to tell from "ungraded" alone whether that's
+    true, and overwriting it out from under them silently regenerates
+    different questions than whatever is on the physical sheet, with no way
+    to recover which questions were originally on it (this happened for
+    real: a subject-filter change replaced an already-printed day's set).
+    So: an existing set is simply immutable from here on, same as bonus
+    rounds already were."""
     today = date.today().isoformat()
     cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ? AND round = 0", (today,))
     row = cur.fetchone()
     if row is None:
         return "no_set_yet"
 
-    daily_set_id, existing_grade, existing_subjects_json = row
+    _, existing_grade, existing_subjects_json = row
     existing_subjects = json.loads(existing_subjects_json)
     if existing_grade == grade_level and sorted(existing_subjects) == sorted(subjects):
         return "unchanged"
 
-    cur.execute("SELECT COUNT(*) FROM results WHERE daily_set_id = ?", (daily_set_id,))
-    already_graded = cur.fetchone()[0] > 0
-    if already_graded:
-        return "already_graded"
-
-    cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
-    _get_or_create_daily_set(cur, today, background_tasks)
-    return "regenerated"
+    return "locked"
 
 
 @app.post("/settings")
-def update_settings(body: dict, background_tasks: BackgroundTasks):
+def update_settings(body: dict):
     grade_level = body.get("grade_level")
     subjects = body.get("subjects")
 
@@ -534,7 +533,7 @@ def update_settings(body: dict, background_tasks: BackgroundTasks):
         "UPDATE app_settings SET grade_level = ?, subjects = ? WHERE id = 1",
         (grade_level, json.dumps(subjects)),
     )
-    today_status = _apply_settings_to_today(cur, grade_level, subjects, background_tasks)
+    today_status = _apply_settings_to_today(cur, grade_level, subjects)
     conn.commit()
     conn.close()
     return {"grade_level": grade_level, "subjects": subjects, "today_status": today_status}
