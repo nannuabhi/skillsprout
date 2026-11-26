@@ -15,6 +15,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  margin-bottom: 16px;
 }
 
 .settings-bar {
@@ -44,7 +45,7 @@
 }
 
 .grade-selector-label {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;
   color: #2f7a3d;
@@ -62,7 +63,7 @@
   border: 1px solid #bcdfc2;
   border-radius: 999px;
   padding: 5px 24px 5px 12px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: #2f7a3d;
   cursor: pointer;
@@ -94,7 +95,7 @@
   border: 1px solid #ccc;
   background: #f7f7f7;
   color: #555;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -111,7 +112,7 @@
 }
 
 .settings-note {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: #2f7a3d;
   text-align: right;
 }
@@ -131,7 +132,7 @@
   border-radius: 8px;
   background: #f7f7f7;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .tabs button.active {
@@ -142,7 +143,7 @@
 
 .hint {
   color: #666;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .error {
@@ -162,7 +163,7 @@
   border-radius: 8px;
   background: #2f7a3d;
   color: white;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -179,7 +180,7 @@
 
 .question-subject {
   display: inline-block;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;
   color: #2f7a3d;
@@ -190,7 +191,7 @@
 }
 
 .question-text {
-  font-size: 16px;
+  font-size: 1rem;
   margin: 6px 0;
 }
 
@@ -216,7 +217,7 @@
   border-radius: 8px;
   background: #2f7a3d;
   color: white;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 
@@ -248,12 +249,12 @@
 }
 
 .page-thumb span {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: #555;
 }
 
 .page-thumb button {
-  font-size: 11px;
+  font-size: 0.6875rem;
   padding: 2px 8px;
   border: 1px solid #c33;
   border-radius: 6px;
@@ -266,7 +267,7 @@ table {
   width: 100%;
   border-collapse: collapse;
   margin-top: 16px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 th, td {
@@ -285,7 +286,7 @@ th, td {
 
 @media (max-width: 480px) {
   table, thead, tbody, th, td, tr {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 }
 
