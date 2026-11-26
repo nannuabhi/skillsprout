@@ -3,19 +3,23 @@ import { API_BASE } from "./api";
 import type { GradeResponse } from "./api";
 
 export default function SubmitAnswerSheet() {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<GradeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const removePage = (index: number) => {
+    setFiles(prev => prev.filter((_, i) => i !== index));
+  };
+
   const submit = async () => {
-    if (!file) return alert("Choose or take a photo of the completed answer sheet first.");
+    if (files.length === 0) return alert("Choose or take photos of the completed answer sheet first.");
     setSubmitting(true);
     setError(null);
     setResult(null);
     try {
       const formData = new FormData();
-      formData.append("file", file);
+      for (const f of files) formData.append("files", f);
       const res = await fetch(`${API_BASE}/grade`, { method: "POST", body: formData });
       if (!res.ok) {
         const body = await res.json().catch(() => ({ detail: res.statusText }));
@@ -33,17 +37,31 @@ export default function SubmitAnswerSheet() {
     <div className="submit-sheet">
       <h2>Submit Answer Sheet</h2>
       <p className="hint">
-        Take a clear photo of the completed answer sheet (good lighting, answers legible),
-        then submit it for grading.
+        Take clear photos of the completed answer sheet, one per page (good lighting, answers
+        legible), in order, then submit them together for grading.
       </p>
       <input
         type="file"
         accept="image/*"
         capture="environment"
-        onChange={e => setFile(e.target.files?.[0] ?? null)}
+        multiple
+        onChange={e => setFiles(Array.from(e.target.files ?? []))}
       />
+
+      {files.length > 0 && (
+        <div className="page-thumbs">
+          {files.map((f, i) => (
+            <div key={i} className="page-thumb">
+              <img src={URL.createObjectURL(f)} alt={`Page ${i + 1}`} />
+              <span>Page {i + 1}</span>
+              <button type="button" onClick={() => removePage(i)}>Remove</button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <button onClick={submit} disabled={submitting}>
-        {submitting ? "Grading..." : "Submit for Grading"}
+        {submitting ? "Grading..." : `Submit ${files.length > 1 ? `${files.length} Pages` : "for Grading"}`}
       </button>
 
       {error && <p className="error">{error}</p>}

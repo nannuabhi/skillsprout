@@ -19,9 +19,3 @@ Touches: the daily-set generation flow in `main.py` (`_generate_daily_set`/`_top
 Let a parent trigger extra practice sets on the same day, not just the one default daily set.
 
 Architectural wrinkle: `daily_sets.date` currently has a UNIQUE constraint and `_get_or_create_daily_set` always reuses the existing row for a date (in `main.py`) — this feature needs multiple sets per day, so that constraint has to go, replaced with something like a round/sequence number. `/grade` is also keyed purely by date today; with multiple sets per day it'll need to know which round to grade against. Also worth deciding deliberately whether extra voluntary practice sets should feed the adaptive topic-weighting the same way the main daily set does, or be excluded so optional bonus practice doesn't skew what counts as "recent test performance."
-
-## 4. Multi-file upload for the answer sheet
-
-`POST /grade` currently takes a single `file: UploadFile` and the frontend (`SubmitAnswerSheet.tsx`) only lets a parent pick/submit one file, but a real answer sheet can be multiple pages (multiple photos).
-
-Needs: backend accepting a list of files (e.g. `files: list[UploadFile]`) and either stitching multiple images into one grading call to Claude vision or sending them together in one request's content blocks, frontend file input changed to `multiple` plus a multi-thumbnail preview before submit, and deciding how page order is determined (upload order vs. explicit numbering) so grading maps answers to the right question numbers.

@@ -117,6 +117,44 @@
   background: #9bbf9f;
 }
 
+.page-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.page-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 90px;
+}
+
+.page-thumb img {
+  width: 90px;
+  height: 90px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+}
+
+.page-thumb span {
+  font-size: 12px;
+  color: #555;
+}
+
+.page-thumb button {
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid #c33;
+  border-radius: 6px;
+  background: white;
+  color: #c33;
+  cursor: pointer;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;

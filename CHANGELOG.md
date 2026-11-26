@@ -6,6 +6,7 @@ All notable changes to Skill Sprout are tracked here. Format loosely follows [Ke
 
 Completed since 1.0.0, not yet tagged as a release:
 
+- Multi-page answer sheet upload: `POST /grade` and the Submit Answer Sheet page now accept several photos at once (one per page, in order), with a thumbnail preview and per-page remove before submitting. Pages are sent together in one grading call to Claude vision so question numbers are read as one continuous sheet.
 - Grading results now show the correct answer (and its text) for every question, not just whether the student got it right.
 - New **Answer Key** tab/endpoint (`GET /answer-key`) — lets a parent see the day's questions and answers without uploading anything or calling Claude.
 - Print button on Today's Questions, with print-friendly CSS (hides nav/buttons when printing).

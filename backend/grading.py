@@ -29,8 +29,9 @@ markdown code fences, like:
 If a question's answer is illegible, blank, or ambiguous, use "student_answer": null and "correct": false."""
 
 
-def grade_answer_sheet(image_bytes: bytes, media_type: str, answer_key: list[dict]) -> list[dict]:
+def grade_answer_sheet(pages: list[tuple[bytes, str]], answer_key: list[dict]) -> list[dict]:
     """
+    pages: list of (image_bytes, media_type), in page order (page 1 first).
     answer_key: list of {"number": int, "question": str, "choices": {"A": "...", ...}, "answer": "B"}
     Returns: list of {"number": int, "student_answer": str|None, "correct": bool}
     """
@@ -39,8 +40,17 @@ def grade_answer_sheet(image_bytes: bytes, media_type: str, answer_key: list[dic
     except RuntimeError as e:
         raise GradingError(str(e))
 
-    image_b64 = base64.b64encode(image_bytes).decode("utf-8")
     prompt = _build_prompt(answer_key)
+    if len(pages) > 1:
+        prompt = (
+            f"The student's answer sheet spans {len(pages)} pages, attached in order (page 1 first). "
+            "Read question numbers across all pages as one continuous sheet.\n\n" + prompt
+        )
+
+    image_blocks = [
+        {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": base64.b64encode(image_bytes).decode("utf-8")}}
+        for image_bytes, media_type in pages
+    ]
 
     try:
         response = client.messages.create(
@@ -49,7 +59,7 @@ def grade_answer_sheet(image_bytes: bytes, media_type: str, answer_key: list[dic
             messages=[{
                 "role": "user",
                 "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+                    *image_blocks,
                     {"type": "text", "text": prompt},
                 ],
             }],

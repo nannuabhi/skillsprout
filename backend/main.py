@@ -266,7 +266,7 @@ def get_answer_key(for_date: str = None):
 
 
 @app.post("/grade")
-async def grade(for_date: str = None, file: UploadFile = File(...)):
+async def grade(for_date: str = None, files: list[UploadFile] = File(...)):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
@@ -289,11 +289,10 @@ async def grade(for_date: str = None, file: UploadFile = File(...)):
             "answer": q["answer"],
         })
 
-    image_bytes = await file.read()
-    media_type = file.content_type or "image/jpeg"
+    pages = [((await f.read()), f.content_type or "image/jpeg") for f in files]
 
     try:
-        graded = grade_answer_sheet(image_bytes, media_type, answer_key)
+        graded = grade_answer_sheet(pages, answer_key)
     except GradingError as e:
         conn.close()
         raise HTTPException(status_code=502, detail=str(e))
