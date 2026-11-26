@@ -1,16 +1,23 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
 import type { AnswerKey as AnswerKeyData } from "./api";
+import { DAILY_SET_CHANGED_EVENT } from "./SettingsBar";
 
 export default function AnswerKey() {
   const [data, setData] = useState<AnswerKeyData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/answer-key`)
-      .then(res => res.json())
-      .then(setData)
-      .catch(() => setError("Could not reach the backend. Is it running?"));
+    const fetchKey = () => {
+      fetch(`${API_BASE}/answer-key`)
+        .then(res => res.json())
+        .then(setData)
+        .catch(() => setError("Could not reach the backend. Is it running?"));
+    };
+
+    fetchKey();
+    window.addEventListener(DAILY_SET_CHANGED_EVENT, fetchKey);
+    return () => window.removeEventListener(DAILY_SET_CHANGED_EVENT, fetchKey);
   }, []);
 
   if (error) return <p className="error">{error}</p>;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./api";
 import type { DailySet } from "./api";
+import { DAILY_SET_CHANGED_EVENT } from "./SettingsBar";
 
 const SUBJECT_LABELS: Record<string, string> = {
   math: "Math",
@@ -49,7 +50,11 @@ export default function TodaysQuestions() {
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener(DAILY_SET_CHANGED_EVENT, fetchToday);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener(DAILY_SET_CHANGED_EVENT, fetchToday);
+    };
   }, []);
 
   if (error) return <p className="error">{error}</p>;

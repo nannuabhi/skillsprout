@@ -1,10 +1,9 @@
 import json
 import random
 import sqlite3
-from collections import defaultdict
 from datetime import date
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 
 from question_bank import QUESTIONS, TOPICS, SUBJECTS
@@ -28,6 +27,13 @@ DB = "skillsprout.db"
 DAILY_SET_SIZE = 18  # within the requested 15-20 range
 RECENT_SETS_FOR_WEIGHTING = 3  # "last 2-3 tests"
 MIN_TOPIC_WEIGHT = 0.15  # floor so even mastered topics still get reviewed sometimes
+MIN_BANK_PER_TOPIC = 10  # below this, top up that topic/grade in the background
+REPLENISH_BATCH_SIZE = 10  # how many questions a background top-up generates at once
+
+# In-process guard so a burst of requests (e.g. rapid settings changes, or
+# Today's Questions + Answer Key loading around the same time) doesn't queue
+# up duplicate background generations for the same grade/topic.
+_replenish_in_progress: set[tuple[int, str]] = set()
 
 
 def get_db():
@@ -187,65 +193,107 @@ def _subject_for_topic(topic: str) -> str:
     return "unknown"
 
 
-def _sample_from_bank(cur, topic: str, count: int, grade: int) -> list[int]:
+def _bank_pool(cur, topic: str, grade: int) -> list[int]:
     cur.execute("SELECT id FROM questions WHERE topic = ? AND grade = ?", (topic, grade))
-    pool = [row[0] for row in cur.fetchall()]
-    count = min(count, len(pool))
-    return random.sample(pool, count) if count else []
+    return [row[0] for row in cur.fetchall()]
 
 
-def _generate_daily_set(cur, grade: int, subjects: list[str]) -> list[int]:
+def _fill_from_bank(cur, counts: dict, grade: int) -> tuple[list[int], dict]:
+    """Sample as close to `counts` (topic -> desired count) as possible, purely
+    from the existing bank for this grade - no live API call. If a topic is
+    short, the gap is made up from any other topic in `counts` that has
+    leftover supply, so the total still gets as close to sum(counts) as this
+    grade's bank currently allows. Returns (selected_ids, pool_sizes) where
+    pool_sizes is each topic's available count *before* this draw, used by the
+    caller to decide what needs a background top-up."""
+    pools = {topic: _bank_pool(cur, topic, grade) for topic in counts}
+    pool_sizes = {topic: len(pool) for topic, pool in pools.items()}
+
+    selected: list[int] = []
+    needed = dict(counts)
+    for topic, pool in pools.items():
+        take = min(needed[topic], len(pool))
+        chosen = random.sample(pool, take) if take else []
+        selected.extend(chosen)
+        chosen_set = set(chosen)
+        pools[topic] = [qid for qid in pool if qid not in chosen_set]
+        needed[topic] -= take
+
+    shortfall = sum(needed.values())
+    if shortfall > 0:
+        leftover = [qid for pool in pools.values() for qid in pool]
+        random.shuffle(leftover)
+        selected.extend(leftover[:shortfall])
+
+    return selected, pool_sizes
+
+
+def _replenish_topic(grade: int, topic: str):
+    """Generate a top-up batch for one grade/topic and add it to the bank.
+    Runs as a FastAPI background task, after the response has already been
+    sent - never blocks a user-facing request. Uses its own DB connection
+    since the request's connection is already closed by the time this runs."""
+    key = (grade, topic)
+    try:
+        subject = _subject_for_topic(topic)
+        try:
+            generated = generate_questions(
+                [{"subject": subject, "topic": topic, "count": REPLENISH_BATCH_SIZE}], grade
+            )
+        except GenerationError:
+            return  # bank just stays as-is; this is best-effort, not user-facing
+
+        conn = get_db()
+        cur = conn.cursor()
+        for q in generated:
+            cur.execute(
+                "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
+                "VALUES (?, ?, ?, ?, ?, 'generated', ?)",
+                (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"], grade),
+            )
+        conn.commit()
+        conn.close()
+    finally:
+        _replenish_in_progress.discard(key)
+
+
+def _schedule_replenish(background_tasks: BackgroundTasks, grade: int, topic: str):
+    key = (grade, topic)
+    if key in _replenish_in_progress:
+        return
+    _replenish_in_progress.add(key)
+    background_tasks.add_task(_replenish_topic, grade, topic)
+
+
+def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks) -> list[int]:
     weights = _topic_weights(cur, subjects)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
 
-    topic_counts_for_prompt = [
-        {"subject": _subject_for_topic(topic), "topic": topic, "count": count}
-        for topic, count in counts.items()
-    ]
-
-    try:
-        generated = generate_questions(topic_counts_for_prompt, grade)
-    except GenerationError:
-        generated = None  # fall back to sampling the accumulated bank below
-
-    selected: list[int] = []
-    remaining_counts = dict(counts)
-
-    if generated:
-        by_topic = defaultdict(list)
-        for q in generated:
-            by_topic[q["topic"]].append(q)
-        for topic, count in counts.items():
-            for q in by_topic.get(topic, [])[:count]:
-                cur.execute(
-                    "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
-                    "VALUES (?, ?, ?, ?, ?, 'generated', ?)",
-                    (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"], grade),
-                )
-                selected.append(cur.lastrowid)
-                remaining_counts[topic] -= 1
-
-    # Fill any shortfall (generation unavailable/failed, or returned fewer than
-    # asked for a topic) from the accumulated bank (static + previously generated)
-    # for this grade. Note: the static starter bank is 4th-grade only, so a
-    # shortfall at another grade can come back short until enough questions
-    # have accumulated for it via live generation.
-    for topic, count in remaining_counts.items():
-        if count > 0:
-            selected.extend(_sample_from_bank(cur, topic, count, grade))
-
+    # Always serve instantly from the existing bank (static + previously
+    # generated questions) - no live API call in this request path. The static
+    # starter bank is 4th-grade only, so a cold grade/topic can come back with
+    # fewer than DAILY_SET_SIZE until its bank has grown enough.
+    selected, pool_sizes = _fill_from_bank(cur, counts, grade)
     random.shuffle(selected)
+
+    # Keep each used topic's bank topped up in the background so today's
+    # shortfall (if any) is less likely next time, and the bank stays ahead of
+    # demand generally. Never blocks this request.
+    for topic, pool_size in pool_sizes.items():
+        if pool_size < MIN_BANK_PER_TOPIC:
+            _schedule_replenish(background_tasks, grade, topic)
+
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int], int, list[str]]:
+def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks) -> tuple[int, list[int], int, list[str]]:
     cur.execute("SELECT id, question_ids, grade, subjects FROM daily_sets WHERE date = ?", (target_date,))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
-        question_ids = _generate_daily_set(cur, grade, subjects)
+        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks)
         cur.execute(
             "INSERT INTO daily_sets (date, question_ids, grade, subjects) VALUES (?, ?, ?, ?)",
             (target_date, json.dumps(question_ids), grade, json.dumps(subjects)),
@@ -256,12 +304,12 @@ def _get_or_create_daily_set(cur, target_date: str) -> tuple[int, list[int], int
 
 
 @app.get("/daily-set")
-def get_daily_set(for_date: str = None):
+def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date)
+    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks)
     conn.commit()
 
     questions = []
@@ -281,12 +329,12 @@ def get_daily_set(for_date: str = None):
 
 
 @app.get("/answer-key")
-def get_answer_key(for_date: str = None):
+def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None):
     target_date = for_date or date.today().isoformat()
     conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date)
+    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks)
     conn.commit()
 
     questions = []
@@ -316,11 +364,13 @@ def get_settings():
     return {"grade_level": grade_level, "subjects": subjects}
 
 
-def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
+def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], background_tasks: BackgroundTasks) -> str:
     """Apply newly-saved settings to today's set immediately, not just future
     days: if today's set exists but hasn't been graded yet, regenerate it with
     the new grade/subjects. If it's already been graded, leave it alone so we
-    don't wipe today's recorded results."""
+    don't wipe today's recorded results. Regeneration now only ever samples
+    the existing bank (see _generate_daily_set), so this is fast - no live API
+    call blocks the response."""
     today = date.today().isoformat()
     cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ?", (today,))
     row = cur.fetchone()
@@ -338,12 +388,12 @@ def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
         return "already_graded"
 
     cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
-    _get_or_create_daily_set(cur, today)
+    _get_or_create_daily_set(cur, today, background_tasks)
     return "regenerated"
 
 
 @app.post("/settings")
-def update_settings(body: dict):
+def update_settings(body: dict, background_tasks: BackgroundTasks):
     grade_level = body.get("grade_level")
     subjects = body.get("subjects")
 
@@ -358,7 +408,7 @@ def update_settings(body: dict):
         "UPDATE app_settings SET grade_level = ?, subjects = ? WHERE id = 1",
         (grade_level, json.dumps(subjects)),
     )
-    today_status = _apply_settings_to_today(cur, grade_level, subjects)
+    today_status = _apply_settings_to_today(cur, grade_level, subjects, background_tasks)
     conn.commit()
     conn.close()
     return {"grade_level": grade_level, "subjects": subjects, "today_status": today_status}

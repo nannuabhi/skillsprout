@@ -17,8 +17,13 @@ const STATUS_MESSAGES: Record<SettingsUpdateResponse["today_status"], string | n
   no_set_yet: "Saved — today's questions will use this.",
   unchanged: null,
   already_graded: "Saved — today's sheet was already graded, so today's set stays as-is. Applies from tomorrow.",
-  regenerated: "Saved — today's questions have been regenerated.",
+  regenerated: "Saved — today's questions have been updated.",
 };
+
+// Lets an already-open Today's Questions / Answer Key page know to refetch,
+// since they only fetch once on mount otherwise and wouldn't notice a
+// settings change made from this component.
+export const DAILY_SET_CHANGED_EVENT = "skillsprout:daily-set-changed";
 
 export default function SettingsBar() {
   const [gradeLevel, setGradeLevel] = useState<number | null>(null);
@@ -49,6 +54,9 @@ export default function SettingsBar() {
       });
       const data: SettingsUpdateResponse = await res.json();
       setMessage(STATUS_MESSAGES[data.today_status]);
+      if (data.today_status === "regenerated") {
+        window.dispatchEvent(new CustomEvent(DAILY_SET_CHANGED_EVENT));
+      }
     } finally {
       setSaving(false);
     }
@@ -94,11 +102,7 @@ export default function SettingsBar() {
           ))}
         </div>
       </div>
-      {saving && (
-        <span className="settings-note">
-          Saving — if today's set needs to be regenerated this can take up to 30 seconds...
-        </span>
-      )}
+      {saving && <span className="settings-note">Saving...</span>}
       {!saving && message && <span className="settings-note">{message}</span>}
     </div>
   );
