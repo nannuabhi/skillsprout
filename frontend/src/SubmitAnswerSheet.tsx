@@ -46,7 +46,6 @@ export default function SubmitAnswerSheet() {
       <input
         type="file"
         accept="image/*"
-        capture="environment"
         multiple
         onChange={e => setFiles(Array.from(e.target.files ?? []))}
       />
