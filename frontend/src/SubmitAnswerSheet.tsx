@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./api";
 import type { GradeResponse, PendingResponse, PendingSet } from "./api";
 
@@ -16,6 +16,7 @@ function optionLabel(opt: PendingSet, todayStr: string): string {
 }
 
 export default function SubmitAnswerSheet() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [options, setOptions] = useState<PendingSet[] | null>(null);
   const [selected, setSelected] = useState<PendingSet | null>(null);
@@ -105,14 +106,16 @@ export default function SubmitAnswerSheet() {
       )}
 
       <input
+        ref={fileInputRef}
         type="file"
         accept="image/*"
         multiple
-        onChange={e => {
-          setFiles(prev => [...prev, ...Array.from(e.target.files ?? [])]);
-          e.target.value = ""; // lets the same photo be picked again, and makes each tap additive
-        }}
+        style={{ display: "none" }}
+        onChange={e => setFiles(prev => [...prev, ...Array.from(e.target.files ?? [])])}
       />
+      <button type="button" className="choose-photos-btn" onClick={() => fileInputRef.current?.click()}>
+        {files.length === 0 ? "Choose Photos" : "Add Another Photo"}
+      </button>
 
       {files.length > 0 && (
         <div className="page-thumbs">

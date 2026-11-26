@@ -311,6 +311,14 @@
   background: #9bbf9f;
 }
 
+.choose-photos-btn {
+  background: white !important;
+  color: #2f7a3d !important;
+  border: 1px solid #2f7a3d !important;
+  margin-right: 8px;
+  margin-bottom: 8px;
+}
+
 .page-thumbs {
   display: flex;
   flex-wrap: wrap;
