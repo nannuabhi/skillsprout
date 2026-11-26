@@ -5,6 +5,7 @@ All notable changes to Skill Sprout are tracked here. Format loosely follows [Ke
 ## [Unreleased]
 
 - Fixed two real bugs found after real use: (1) the answer-sheet file input replaced the whole selection on every change, so picking photos one at a time (not multi-selecting all at once) silently kept only the last one — now accumulates across separate taps. (2) Submitting a backlog answer sheet (e.g. yesterday's, skipped for lack of an API key) silently graded it against *today's* questions, with no way to target a past day. Added `GET /daily-set/pending` (every date+round with a generated set but no graded results yet) so Submit Answer Sheet auto-detects and defaults to whichever day actually needs grading — no extra taps when there's exactly one, a dropdown to pick among them (plus a "Today" fallback for re-grading) when there's a real backlog.
+- Fixed a regression from the fix above: resetting the file input's value (to allow re-picking the same file) broke camera-captured photos on mobile specifically — the photo silently never made it into the selection. Removed the reset. Also replaced the native file input's own "No file(s) chosen" label — which only ever reflected the most recent individual pick, not the cumulative total, and was part of what made this confusing to diagnose — with a styled "Choose Photos" / "Add Another Photo" button; the thumbnail previews are now the only indicator of what's selected.
 
 ## [1.1.0] - 2026-11-25
 
