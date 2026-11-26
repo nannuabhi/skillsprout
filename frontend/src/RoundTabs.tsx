@@ -12,6 +12,7 @@ interface RoundTabsProps {
 export default function RoundTabs({ selectedRound, onSelectRound, showCreateButton }: RoundTabsProps) {
   const [rounds, setRounds] = useState<number[]>([0]);
   const [creating, setCreating] = useState(false);
+  const [deletingRound, setDeletingRound] = useState<number | null>(null);
 
   useEffect(() => {
     const fetchRounds = () => {
@@ -39,19 +40,44 @@ export default function RoundTabs({ selectedRound, onSelectRound, showCreateButt
     }
   };
 
+  const deleteRound = async (round: number) => {
+    if (!window.confirm(`Remove Extra ${round}? This can't be undone, including any graded results for it.`)) return;
+    setDeletingRound(round);
+    try {
+      await fetch(`${API_BASE}/daily-set?round=${round}`, { method: "DELETE" });
+      setRounds(prev => prev.filter(r => r !== round));
+      if (selectedRound === round) onSelectRound(0);
+    } finally {
+      setDeletingRound(null);
+    }
+  };
+
   if (rounds.length <= 1 && !showCreateButton) return null;
 
   return (
     <div className="round-tabs no-print">
       {rounds.map(r => (
-        <button
-          key={r}
-          type="button"
-          className={r === selectedRound ? "active" : ""}
-          onClick={() => onSelectRound(r)}
-        >
-          {r === 0 ? "Main" : `Extra ${r}`}
-        </button>
+        <div key={r} className="round-tab">
+          <button
+            type="button"
+            className={r === selectedRound ? "active" : ""}
+            onClick={() => onSelectRound(r)}
+            disabled={deletingRound === r}
+          >
+            {r === 0 ? "Main" : `Extra ${r}`}
+          </button>
+          {r > 0 && (
+            <button
+              type="button"
+              className="round-tab-remove"
+              title={`Remove Extra ${r}`}
+              onClick={() => deleteRound(r)}
+              disabled={deletingRound === r}
+            >
+              ×
+            </button>
+          )}
+        </div>
       ))}
       {showCreateButton && (
         <button type="button" className="round-tabs-add" onClick={createExtraSet} disabled={creating}>

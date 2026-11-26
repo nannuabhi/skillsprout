@@ -436,6 +436,32 @@ def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None):
     return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
 
 
+@app.delete("/daily-set")
+def delete_round(for_date: str = None, round: int = None):
+    """Remove a bonus round a parent decides they don't want after all
+    (e.g. created just to try the feature). The main set (round 0) can't be
+    deleted this way - it's always the baseline for the day."""
+    if round is None or round == 0:
+        raise HTTPException(status_code=400, detail="Only bonus rounds (round > 0) can be removed, not the main set.")
+
+    target_date = for_date or date.today().isoformat()
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute("SELECT id FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
+    row = cur.fetchone()
+    if row is None:
+        conn.close()
+        raise HTTPException(status_code=404, detail=f"No set exists for {target_date} round {round}.")
+
+    daily_set_id = row[0]
+    cur.execute("DELETE FROM results WHERE daily_set_id = ?", (daily_set_id,))
+    cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
+    conn.commit()
+    conn.close()
+    return {"date": target_date, "round": round, "deleted": True}
+
+
 @app.get("/settings")
 def get_settings():
     conn = get_db()
