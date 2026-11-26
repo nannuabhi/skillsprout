@@ -25,6 +25,15 @@ export interface Rounds {
   rounds: number[];
 }
 
+export interface PendingSet {
+  date: string;
+  round: number;
+}
+
+export interface PendingResponse {
+  pending: PendingSet[];
+}
+
 export interface GradeResult {
   number: number;
   subject: string;

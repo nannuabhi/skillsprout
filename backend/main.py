@@ -395,6 +395,24 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
     return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "questions": questions}
 
 
+@app.get("/daily-set/pending")
+def get_pending_sets():
+    """Every (date, round) that has a generated set but no graded results yet,
+    oldest first - lets Submit Answer Sheet default to whichever day actually
+    needs grading instead of always assuming 'today' (which silently grades
+    the wrong day if yesterday's sheet never got submitted)."""
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT date, round FROM daily_sets
+        WHERE id NOT IN (SELECT DISTINCT daily_set_id FROM results)
+        ORDER BY date ASC, round ASC
+    """)
+    pending = [{"date": d, "round": r} for d, r in cur.fetchall()]
+    conn.close()
+    return {"pending": pending}
+
+
 @app.get("/daily-set/rounds")
 def get_rounds(for_date: str = None):
     target_date = for_date or date.today().isoformat()

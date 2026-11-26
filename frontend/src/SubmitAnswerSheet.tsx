@@ -1,20 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
-import type { GradeResponse } from "./api";
-import RoundTabs from "./RoundTabs";
+import type { GradeResponse, PendingResponse, PendingSet } from "./api";
+
+// Local (not UTC) calendar date, to match the backend's date.today().isoformat().
+function localDateString(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function optionLabel(opt: PendingSet, todayStr: string): string {
+  const dayLabel = opt.date === todayStr ? "Today" : opt.date;
+  return opt.round === 0 ? dayLabel : `${dayLabel} · Extra ${opt.round}`;
+}
 
 export default function SubmitAnswerSheet() {
   const [files, setFiles] = useState<File[]>([]);
-  const [selectedRound, setSelectedRound] = useState(0);
+  const [options, setOptions] = useState<PendingSet[] | null>(null);
+  const [selected, setSelected] = useState<PendingSet | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<GradeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const todayStr = localDateString(new Date());
+    fetch(`${API_BASE}/daily-set/pending`)
+      .then(res => res.json())
+      .then((data: PendingResponse) => {
+        const opts = [...data.pending];
+        if (!opts.some(o => o.date === todayStr && o.round === 0)) {
+          opts.push({ date: todayStr, round: 0 });
+        }
+        setOptions(opts);
+        setSelected(opts[0]); // oldest ungraded day if any, else today
+      })
+      .catch(() => {
+        setOptions([{ date: todayStr, round: 0 }]);
+        setSelected({ date: todayStr, round: 0 });
+      });
+  }, []);
 
   const removePage = (index: number) => {
     setFiles(prev => prev.filter((_, i) => i !== index));
   };
 
   const submit = async () => {
+    if (!selected) return;
     if (files.length === 0) return alert("Choose or take photos of the completed answer sheet first.");
     setSubmitting(true);
     setError(null);
@@ -22,7 +54,10 @@ export default function SubmitAnswerSheet() {
     try {
       const formData = new FormData();
       for (const f of files) formData.append("files", f);
-      const res = await fetch(`${API_BASE}/grade?round=${selectedRound}`, { method: "POST", body: formData });
+      const res = await fetch(
+        `${API_BASE}/grade?for_date=${selected.date}&round=${selected.round}`,
+        { method: "POST", body: formData }
+      );
       if (!res.ok) {
         const body = await res.json().catch(() => ({ detail: res.statusText }));
         throw new Error(body.detail || "Grading failed");
@@ -35,6 +70,8 @@ export default function SubmitAnswerSheet() {
     }
   };
 
+  const todayStr = localDateString(new Date());
+
   return (
     <div className="submit-sheet">
       <h2>Submit Answer Sheet</h2>
@@ -42,12 +79,39 @@ export default function SubmitAnswerSheet() {
         Take clear photos of the completed answer sheet, one per page (good lighting, answers
         legible), in order, then submit them together for grading.
       </p>
-      <RoundTabs selectedRound={selectedRound} onSelectRound={setSelectedRound} />
+
+      {options && selected && (
+        <p className="hint no-print">
+          Grading for:{" "}
+          {options.length > 1 ? (
+            <select
+              className="grading-for-select"
+              value={`${selected.date}-${selected.round}`}
+              onChange={e => {
+                const opt = options.find(o => `${o.date}-${o.round}` === e.target.value);
+                if (opt) setSelected(opt);
+              }}
+            >
+              {options.map(opt => (
+                <option key={`${opt.date}-${opt.round}`} value={`${opt.date}-${opt.round}`}>
+                  {optionLabel(opt, todayStr)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <strong>{optionLabel(selected, todayStr)}</strong>
+          )}
+        </p>
+      )}
+
       <input
         type="file"
         accept="image/*"
         multiple
-        onChange={e => setFiles(Array.from(e.target.files ?? []))}
+        onChange={e => {
+          setFiles(prev => [...prev, ...Array.from(e.target.files ?? [])]);
+          e.target.value = ""; // lets the same photo be picked again, and makes each tap additive
+        }}
       />
 
       {files.length > 0 && (
