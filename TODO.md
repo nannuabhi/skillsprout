@@ -4,14 +4,32 @@ Deferred features, raised but intentionally not built yet. When one of these shi
 
 ## 1. Scale to multiple users (server, hosting, DB)
 
-Right now the app assumes exactly one student and one family, running entirely on one Mac, reachable only on the home LAN while that Mac is awake. Turning this into something other families could use (or even just supporting more than one kid in this household) is a much bigger architectural shift than the other items above, worth thinking through deliberately rather than bolting on:
+Right now the app assumes exactly one student and one family, running entirely on one Mac, reachable only on the home LAN while that Mac is awake. Not an immediate priority overall — recorded here so the shape of the problem is written down before it's needed. Broken into child pieces below, roughly ordered by dependency, so individual pieces can be tackled on their own rather than treating this as one big rewrite.
 
-- **No multi-tenancy at all today.** There's no concept of a "user" or "student" anywhere in the schema — `app_settings` is a single row, `daily_sets`/`results`/`questions` aren't scoped to anyone. Supporting multiple students means adding a `students` (or `users`) table and a foreign key through `daily_sets`, `results`, and `app_settings` (grade becomes per-student, not global). Decide whether the static+generated `questions` bank stays shared across students (content can be reused) while `daily_sets`/`results` become per-student.
-- **No auth.** Any device on the LAN can hit any endpoint for "the" student. Multiple real users means login (even something simple like a per-family passcode) and making sure one family can't see another's data.
-- **SQLite won't hold up under real concurrent multi-user load.** Fine for one family (see earlier note on DB scaling), but a single-writer-locked file is the wrong choice once there are multiple independent households writing concurrently. Would mean migrating to Postgres (e.g. via SQLAlchemy or similar, since `main.py` currently has zero ORM / raw `sqlite3` throughout).
-- **Hosting.** Currently: a Mac, `launchd`, reachable only while the laptop is awake and on the home network (by design, see README/CHANGELOG). Real multi-user access means an always-on host — a small cloud VM or PaaS (Fly.io, Railway, Render, etc.), HTTPS via a real domain, and moving `ANTHROPIC_API_KEY` from a shell profile to the hosting provider's secret/env management.
-- **CORS.** The current `allow_origin_regex` is deliberately narrow (localhost/LAN IPs on port 5173 only) — would need to open to whatever production frontend domain(s) replace it, not loosen it generically.
-- **Frontend hosting.** `npm run dev` (Vite dev server) isn't meant for production; would need `npm run build` served from a static host/CDN (Vercel, Netlify, Cloudflare Pages) pointed at a separately hosted backend API.
-- **Cost.** Claude API usage would scale per active user instead of one family's ~$0.06-0.09/month — worth tracking usage per account and deciding whether/how to cap it if this ever goes beyond personal use.
+### 1a. Always-on cloud hosting — **Medium**, no dependencies
 
-Not an immediate priority — recorded here so the shape of the problem is written down before it's needed, not figured out under pressure later.
+Move the backend off this Mac to a host that's reachable without the laptop being awake — a small cloud VM or PaaS (Fly.io, Railway, Render, etc.). Doesn't require any of the other pieces below: the current single-family app can be deployed as-is if the host offers a persistent disk/volume for the SQLite file (several of the PaaS options do). Work involved: pick a host, containerize or adapt to its deploy model (likely a Dockerfile), move `ANTHROPIC_API_KEY` from the shell profile to the host's secret/env management, confirm the SQLite file actually persists across deploys/restarts on that host (this is the detail most likely to bite - some hosts have ephemeral filesystems by default). Can be done completely independently of everything else below.
+
+### 1b. A real shared passcode/gate — **Low-Medium**, pairs naturally with 1a
+
+Once the backend is reachable from the open internet (not just the home LAN), having zero auth at all becomes a real exposure, not just a theoretical one - anyone who finds the URL could hit the API, burn Claude credits, or see/change the family's data. Doesn't need full multi-tenancy to matter: a single shared family passcode (one login gate for the whole app, session cookie, nothing per-student) is a small, self-contained step worth doing alongside 1a, before going further. Full per-family accounts (1f below) replace this later if multi-tenancy happens.
+
+### 1c. Production frontend hosting + CORS update — **Low**, depends on 1a
+
+`npm run dev` isn't meant for production. Once the backend has a real hosted URL (1a), build the frontend (`npm run build`) and serve it from a static host/CDN (Vercel, Netlify, Cloudflare Pages), update the hardcoded `API_BASE` derivation (currently `window.location.hostname`-based, assuming frontend and backend share a host) to point at the real backend URL, and narrow `allow_origin_regex` to that real frontend domain instead of the current localhost/LAN-IP pattern.
+
+### 1d. Migrate SQLite to Postgres — **High**, worth doing only once 1e is actually being tackled
+
+A single-writer-locked SQLite file is fine for one family (see the earlier note on DB scaling in the session), but is the wrong choice once multiple independent households write concurrently. Real engineering lift: `main.py` has zero ORM, raw `sqlite3` throughout - every query needs porting (or adopting SQLAlchemy/asyncpg), plus connection pooling and a real migration tool (Alembic or similar) to replace the ad-hoc `ALTER TABLE`/table-rebuild migrations currently hand-rolled in `startup()`. Premature to do this before 1e is actually planned - it's pure complexity with no payoff for a single-family deployment.
+
+### 1e. Multi-tenancy (student/family profiles) — **High**, depends on 1d in practice
+
+There's no concept of a "user" or "student" anywhere in the schema today - `app_settings` is a single row, `daily_sets`/`results`/`questions` aren't scoped to anyone. Needs a `students` (or `families`) table and a foreign key through `daily_sets`, `results`, and `app_settings` (grade/subjects/topics become per-student, not global), plus UI for picking/switching which student's view you're looking at. Open design question to settle deliberately: does the static+generated `questions` bank stay shared across students (content can be reused across families) while only `daily_sets`/`results` become per-student, or does the whole bank get partitioned too?
+
+### 1f. Full per-family auth — **Medium-High**, depends on 1e
+
+Replaces the single shared passcode from 1b with real per-family login, so multiple families can't see each other's data. Needed once 1e exists; not worth building before it.
+
+### 1g. Per-account cost tracking/caps — **Medium**, depends on 1e/1f
+
+Claude API usage would scale per active family instead of one family's ~$0.06-0.09/month. Needs usage logging per account and a mechanism to warn/cap when a family exceeds some budget. Only makes sense once "an account" is a real concept (1e) - no reason to build this earlier.
