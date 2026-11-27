@@ -6,7 +6,7 @@ from datetime import date
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 
-from question_bank import QUESTIONS, TOPICS, SUBJECTS
+from question_bank import QUESTIONS, TOPICS, SUBJECTS, TOPIC_SUBJECTS
 from grading import grade_answer_sheet, GradingError
 from generation import generate_questions, GenerationError
 
@@ -129,6 +129,14 @@ def startup():
         """)
         cur.execute("DROP TABLE daily_sets_old")
 
+    # One-time migration: geometry and measurement_data were merged into a
+    # single geometry_measurement topic. Idempotent - a no-op once the rename
+    # has happened, since there are no more rows with the old topic names.
+    for table in ("questions", "results"):
+        cur.execute(
+            f"UPDATE {table} SET topic = 'geometry_measurement' WHERE topic IN ('geometry', 'measurement_data')"
+        )
+
     cur.execute("INSERT OR IGNORE INTO app_settings (id, grade_level) VALUES (1, 4)")
 
     # Seed the static starter bank once. Safe to re-run: only seeds when the
@@ -223,10 +231,7 @@ def _allocate_counts(weights: dict, total_count: int) -> dict:
 
 
 def _subject_for_topic(topic: str) -> str:
-    for q in QUESTIONS:
-        if q["topic"] == topic:
-            return q["subject"]
-    return "unknown"
+    return TOPIC_SUBJECTS.get(topic, "unknown")
 
 
 def _bank_pool(cur, topic: str, grade: int) -> list[int]:

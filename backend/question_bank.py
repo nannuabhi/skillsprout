@@ -88,54 +88,54 @@ QUESTIONS = [
      "choices": {"A": "4,500", "B": "4,600", "C": "4,560", "D": "5,000"}, "answer": "B"},
 
     # ---- Math: geometry ----
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many sides does a hexagon have?",
      "choices": {"A": "5", "B": "6", "C": "7", "D": "8"}, "answer": "B"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "An angle that is exactly 90 degrees is called a:",
      "choices": {"A": "Right angle", "B": "Acute angle", "C": "Obtuse angle", "D": "Straight angle"}, "answer": "A"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "An angle smaller than 90 degrees is called:",
      "choices": {"A": "Obtuse", "B": "Right", "C": "Acute", "D": "Straight"}, "answer": "C"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many lines of symmetry does a square have?",
      "choices": {"A": "1", "B": "2", "C": "3", "D": "4"}, "answer": "D"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "A shape with 4 equal sides and 4 right angles is a:",
      "choices": {"A": "Rectangle", "B": "Square", "C": "Rhombus", "D": "Trapezoid"}, "answer": "B"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "An angle larger than 90 degrees but less than 180 degrees is:",
      "choices": {"A": "Acute", "B": "Right", "C": "Obtuse", "D": "Straight"}, "answer": "C"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many sides does an octagon have?",
      "choices": {"A": "6", "B": "7", "C": "8", "D": "9"}, "answer": "C"},
-    {"subject": "math", "topic": "geometry",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "Two lines that never cross and stay the same distance apart are called:",
      "choices": {"A": "Parallel", "B": "Perpendicular", "C": "Intersecting", "D": "Curved"}, "answer": "A"},
 
     # ---- Math: measurement & data ----
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "A rectangle is 5 cm long and 3 cm wide. What is its area?",
      "choices": {"A": "8 cm2", "B": "15 cm2", "C": "16 cm2", "D": "10 cm2"}, "answer": "B"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "A rectangle is 5 cm long and 3 cm wide. What is its perimeter?",
      "choices": {"A": "8 cm", "B": "15 cm", "C": "16 cm", "D": "10 cm"}, "answer": "C"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many centimeters are in 1 meter?",
      "choices": {"A": "10", "B": "100", "C": "1,000", "D": "50"}, "answer": "B"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many minutes are in 2 hours?",
      "choices": {"A": "60", "B": "90", "C": "120", "D": "150"}, "answer": "C"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "A square has sides of 6 inches. What is its area?",
      "choices": {"A": "12 sq in", "B": "24 sq in", "C": "36 sq in", "D": "30 sq in"}, "answer": "C"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many grams are in 1 kilogram?",
      "choices": {"A": "10", "B": "100", "C": "1,000", "D": "10,000"}, "answer": "C"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "A movie starts at 3:15 PM and lasts 90 minutes. What time does it end?",
      "choices": {"A": "4:15 PM", "B": "4:45 PM", "C": "4:30 PM", "D": "5:05 PM"}, "answer": "B"},
-    {"subject": "math", "topic": "measurement_data",
+    {"subject": "math", "topic": "geometry_measurement",
      "question": "How many days are in 3 weeks?",
      "choices": {"A": "14", "B": "18", "C": "21", "D": "24"}, "answer": "C"},
 
@@ -301,5 +301,39 @@ QUESTIONS = [
      "choices": {"A": "Selfish", "B": "Kind", "C": "Giving", "D": "Friendly"}, "answer": "A"},
 ]
 
-SUBJECTS = sorted(set(q["subject"] for q in QUESTIONS))
-TOPICS = sorted(set(q["topic"] for q in QUESTIONS))
+# Every topic the app knows about, with its subject - declared explicitly
+# rather than derived from QUESTIONS, since most topics below have no static
+# seed questions at all. A topic with no static content still works: the
+# bank-first/background-replenish flow in main.py generates real questions
+# for it live the first time it's needed, the same way a non-4th grade
+# already works for topics that DO have static seed questions.
+TOPIC_SUBJECTS = {
+    # Math - has static seed questions (4th grade)
+    "multiplication_division": "math",
+    "fractions": "math",
+    "place_value": "math",
+    "geometry_measurement": "math",
+    # Math - no static seed yet, generated live on first use
+    "prime_factorization": "math",
+    "addition": "math",
+    "subtraction": "math",
+    "long_multiplication": "math",
+    "long_division": "math",
+    "patterns": "math",
+    "data_reasoning": "math",
+    "algebraic_reasoning": "math",
+    "gcf": "math",
+    "lcm": "math",
+    "multi_step_operations": "math",
+    # Science - has static seed questions (4th grade)
+    "energy": "science",
+    "earth_science": "science",
+    "life_science": "science",
+    # English - has static seed questions (4th grade)
+    "reading_comprehension": "english",
+    "grammar_mechanics": "english",
+    "vocabulary": "english",
+}
+
+SUBJECTS = sorted(set(TOPIC_SUBJECTS.values()))
+TOPICS = sorted(TOPIC_SUBJECTS.keys())
