@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
-import type { Settings } from "./api";
+import type { Settings, TopicsBySubject } from "./api";
 
 const GRADE_OPTIONS = [3, 4, 5, 6, 7, 8];
 const SUBJECT_OPTIONS: { key: string; label: string }[] = [
@@ -8,6 +8,12 @@ const SUBJECT_OPTIONS: { key: string; label: string }[] = [
   { key: "science", label: "Science" },
   { key: "english", label: "English" },
 ];
+
+const TOPIC_LABEL_OVERRIDES: Record<string, string> = { gcf: "GCF", lcm: "LCM" };
+function topicLabel(topic: string): string {
+  if (TOPIC_LABEL_OVERRIDES[topic]) return TOPIC_LABEL_OVERRIDES[topic];
+  return topic.split("_").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
 
 interface SettingsUpdateResponse extends Settings {
   today_status: "no_set_yet" | "unchanged" | "locked";
@@ -27,6 +33,9 @@ export const DAILY_SET_CHANGED_EVENT = "skillsprout:daily-set-changed";
 export default function SettingsBar() {
   const [gradeLevel, setGradeLevel] = useState<number | null>(null);
   const [subjects, setSubjects] = useState<string[] | null>(null);
+  const [topics, setTopics] = useState<string[] | null>(null);
+  const [topicsBySubject, setTopicsBySubject] = useState<TopicsBySubject | null>(null);
+  const [topicsExpanded, setTopicsExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -37,11 +46,16 @@ export default function SettingsBar() {
         .then((data: Settings) => {
           setGradeLevel(data.grade_level);
           setSubjects(data.subjects);
+          setTopics(data.topics);
         })
         .catch(() => {});
     };
 
     fetchSettings();
+    fetch(`${API_BASE}/topics`)
+      .then(res => res.json())
+      .then((data: TopicsBySubject) => setTopicsBySubject(data))
+      .catch(() => {});
 
     // The displayed pills must never silently drift from what's actually
     // saved server-side - it could change from another device, another tab,
@@ -54,18 +68,22 @@ export default function SettingsBar() {
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, []);
 
-  const save = async (nextGrade: number, nextSubjects: string[]) => {
+  const save = async (nextGrade: number, nextSubjects: string[], nextTopics: string[] | null) => {
     setGradeLevel(nextGrade);
     setSubjects(nextSubjects);
+    setTopics(nextTopics);
     setSaving(true);
     setMessage(null);
     try {
       const res = await fetch(`${API_BASE}/settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grade_level: nextGrade, subjects: nextSubjects }),
+        body: JSON.stringify({ grade_level: nextGrade, subjects: nextSubjects, topics: nextTopics }),
       });
       const data: SettingsUpdateResponse = await res.json();
+      // The backend may have dropped topics belonging to a subject that was
+      // just deselected - reflect whatever it actually persisted.
+      setTopics(data.topics);
       setMessage(STATUS_MESSAGES[data.today_status]);
     } finally {
       setSaving(false);
@@ -74,7 +92,7 @@ export default function SettingsBar() {
 
   const onGradeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (!subjects) return;
-    save(Number(e.target.value), subjects);
+    save(Number(e.target.value), subjects, topics);
   };
 
   const toggleSubject = (key: string) => {
@@ -82,10 +100,29 @@ export default function SettingsBar() {
     const already = subjects.includes(key);
     if (already && subjects.length === 1) return; // keep at least one subject selected
     const next = already ? subjects.filter(s => s !== key) : [...subjects, key];
-    save(gradeLevel, next);
+    save(gradeLevel, next, topics);
+  };
+
+  const relevantTopics = (): string[] => {
+    if (!subjects || !topicsBySubject) return [];
+    return subjects.flatMap(s => topicsBySubject[s] ?? []);
+  };
+
+  const toggleTopic = (key: string) => {
+    if (gradeLevel === null || !subjects) return;
+    const relevant = relevantTopics();
+    const current = topics ?? relevant; // null means "everything" is effectively included
+    const isActive = current.includes(key);
+    if (isActive && current.length === 1) return; // keep at least one topic active
+    const next = isActive ? current.filter(t => t !== key) : [...current, key];
+    // If everything relevant ends up included again, that's the same as no restriction.
+    save(gradeLevel, subjects, next.length === relevant.length ? null : next);
   };
 
   if (gradeLevel === null || !subjects) return null;
+
+  const relevant = relevantTopics();
+  const activeTopics = topics ?? relevant;
 
   return (
     <div className="settings-bar no-print">
@@ -111,7 +148,40 @@ export default function SettingsBar() {
             </button>
           ))}
         </div>
+        {topicsBySubject && relevant.length > 0 && (
+          <button
+            type="button"
+            className="topics-toggle"
+            onClick={() => setTopicsExpanded(e => !e)}
+          >
+            {topicsExpanded ? "Hide topics ▴" : "Customize topics ▾"}
+          </button>
+        )}
       </div>
+
+      {topicsExpanded && topicsBySubject && (
+        <div className="topic-filter">
+          {subjects.map(subj => (
+            <div key={subj} className="topic-filter-group">
+              <span className="topic-filter-label">{subj}</span>
+              <div className="topic-filter-pills">
+                {(topicsBySubject[subj] ?? []).map(topic => (
+                  <button
+                    key={topic}
+                    type="button"
+                    className={activeTopics.includes(topic) ? "active" : ""}
+                    onClick={() => toggleTopic(topic)}
+                    disabled={saving}
+                  >
+                    {topicLabel(topic)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {saving && <span className="settings-note">Saving...</span>}
       {!saving && message && <span className="settings-note">{message}</span>}
     </div>

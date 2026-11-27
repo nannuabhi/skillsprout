@@ -17,6 +17,7 @@ export interface DailySet {
   daily_set_id: number;
   grade: number;
   subjects: string[];
+  topics: string[] | null;
   questions: Question[];
 }
 
@@ -67,13 +68,18 @@ export interface AnswerKey {
   round: number;
   grade: number;
   subjects: string[];
+  topics: string[] | null;
   questions: AnswerKeyQuestion[];
 }
 
 export interface Settings {
   grade_level: number;
   subjects: string[];
+  topics: string[] | null;
 }
+
+// Every known topic, grouped by subject, e.g. {"math": ["fractions", ...], ...}
+export type TopicsBySubject = Record<string, string[]>;
 
 export interface PerformanceRow {
   date: string;

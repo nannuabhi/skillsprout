@@ -19,6 +19,7 @@
 }
 
 .settings-bar {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -107,6 +108,78 @@
 }
 
 .subject-filter button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.topics-toggle {
+  background: none;
+  border: none;
+  color: #2f7a3d;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 2px;
+  text-decoration: underline;
+}
+
+.topic-filter {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: max-content;
+  max-width: min(420px, 90vw);
+  padding: 10px 12px;
+  border: 1px solid #e0e0e0;
+  border-radius: 10px;
+  background: white;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+.topic-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.topic-filter-label {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #888;
+  width: 60px;
+  flex-shrink: 0;
+}
+
+.topic-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.topic-filter-pills button {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+  background: #f7f7f7;
+  color: #555;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.topic-filter-pills button.active {
+  background: #2f7a3d;
+  color: white;
+  border-color: #2f7a3d;
+}
+
+.topic-filter-pills button:disabled {
   cursor: default;
   opacity: 0.7;
 }

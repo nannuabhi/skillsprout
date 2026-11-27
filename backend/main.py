@@ -64,6 +64,7 @@ def startup():
             question_ids TEXT NOT NULL,
             grade INTEGER NOT NULL DEFAULT 4,
             subjects TEXT NOT NULL DEFAULT '["math","science","english"]',
+            topics TEXT,
             UNIQUE(date, round)
         )
     """)
@@ -83,7 +84,8 @@ def startup():
         CREATE TABLE IF NOT EXISTS app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             grade_level INTEGER NOT NULL DEFAULT 4,
-            subjects TEXT NOT NULL DEFAULT '["math","science","english"]'
+            subjects TEXT NOT NULL DEFAULT '["math","science","english"]',
+            topics TEXT
         )
     """)
 
@@ -94,6 +96,8 @@ def startup():
         "ALTER TABLE daily_sets ADD COLUMN grade INTEGER NOT NULL DEFAULT 4",
         "ALTER TABLE daily_sets ADD COLUMN subjects TEXT NOT NULL DEFAULT '[\"math\",\"science\",\"english\"]'",
         "ALTER TABLE app_settings ADD COLUMN subjects TEXT NOT NULL DEFAULT '[\"math\",\"science\",\"english\"]'",
+        "ALTER TABLE daily_sets ADD COLUMN topics TEXT",
+        "ALTER TABLE app_settings ADD COLUMN topics TEXT",
     ):
         try:
             cur.execute(ddl)
@@ -120,6 +124,7 @@ def startup():
                 question_ids TEXT NOT NULL,
                 grade INTEGER NOT NULL DEFAULT 4,
                 subjects TEXT NOT NULL DEFAULT '["math","science","english"]',
+                topics TEXT,
                 UNIQUE(date, round)
             )
         """)
@@ -164,6 +169,15 @@ def _get_subjects(cur) -> list[str]:
     return json.loads(cur.fetchone()[0])
 
 
+def _get_topics(cur) -> list[str] | None:
+    """None means no topic-level restriction - every topic within the
+    selected subjects is allowed (the default, backward-compatible with the
+    subject-only filter)."""
+    cur.execute("SELECT topics FROM app_settings WHERE id = 1")
+    raw = cur.fetchone()[0]
+    return json.loads(raw) if raw else None
+
+
 def _question_by_id(cur, qid: int) -> dict:
     cur.execute("SELECT subject, topic, question, choices, answer FROM questions WHERE id = ?", (qid,))
     subject, topic, question, choices_json, answer = cur.fetchone()
@@ -204,9 +218,12 @@ def _recent_topic_accuracy(cur) -> dict:
     return accuracy
 
 
-def _topic_weights(cur, subjects: list[str]) -> dict:
+def _topic_weights(cur, subjects: list[str], topics: list[str] | None) -> dict:
     accuracy = _recent_topic_accuracy(cur)
-    allowed_topics = [t for t in TOPICS if _subject_for_topic(t) in subjects]
+    allowed_topics = [
+        t for t in TOPICS
+        if _subject_for_topic(t) in subjects and (not topics or t in topics)
+    ]
     raw_weights = {}
     for topic in allowed_topics:
         if topic in accuracy:
@@ -308,8 +325,8 @@ def _schedule_replenish(background_tasks: BackgroundTasks, grade: int, topic: st
     background_tasks.add_task(_replenish_topic, grade, topic)
 
 
-def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks, exclude_ids: set[int] = frozenset()) -> list[int]:
-    weights = _topic_weights(cur, subjects)
+def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks, exclude_ids: set[int] = frozenset(), topics: list[str] | None = None) -> list[int]:
+    weights = _topic_weights(cur, subjects, topics)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
 
@@ -330,25 +347,26 @@ def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: 
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str]]:
-    cur.execute("SELECT id, question_ids, grade, subjects FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
+def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str], list[str] | None]:
+    cur.execute("SELECT id, question_ids, grade, subjects, topics FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
+        topics = _get_topics(cur)
         # Exclude questions already used in any other round for this same
         # date, so a bonus round (or the main set, if a bonus round somehow
         # exists first) doesn't repeat what the student just answered.
         cur.execute("SELECT question_ids FROM daily_sets WHERE date = ? AND round != ?", (target_date, round))
         exclude_ids = {qid for (ids_json,) in cur.fetchall() for qid in json.loads(ids_json)}
-        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids)
+        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids, topics)
         cur.execute(
-            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects) VALUES (?, ?, ?, ?, ?)",
-            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects)),
+            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects, topics) VALUES (?, ?, ?, ?, ?, ?)",
+            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects), json.dumps(topics) if topics else None),
         )
-        return cur.lastrowid, question_ids, grade, subjects
-    daily_set_id, question_ids_json, grade, subjects_json = row
-    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json)
+        return cur.lastrowid, question_ids, grade, subjects, topics
+    daily_set_id, question_ids_json, grade, subjects_json, topics_json = row
+    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json), (json.loads(topics_json) if topics_json else None)
 
 
 def _next_round(cur, target_date: str) -> int:
@@ -362,7 +380,7 @@ def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round
     conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    daily_set_id, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -378,7 +396,7 @@ def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round
         })
 
     conn.close()
-    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
+    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
 
 
 @app.get("/answer-key")
@@ -387,7 +405,7 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
     conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    _, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -404,7 +422,7 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
         })
 
     conn.close()
-    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "questions": questions}
+    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
 
 
 @app.get("/daily-set/pending")
@@ -447,7 +465,7 @@ def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None):
     cur = conn.cursor()
 
     next_round = _next_round(cur, target_date)
-    daily_set_id, question_ids, grade, subjects = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
+    daily_set_id, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
     conn.commit()
 
     questions = []
@@ -463,7 +481,7 @@ def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None):
         })
 
     conn.close()
-    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "questions": questions}
+    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
 
 
 @app.delete("/daily-set")
@@ -492,19 +510,31 @@ def delete_round(for_date: str = None, round: int = None):
     return {"date": target_date, "round": round, "deleted": True}
 
 
+@app.get("/topics")
+def get_topics():
+    """Every topic the app knows about, grouped by subject - lets the
+    frontend build the topic-filter UI without hardcoding the topic list,
+    which would drift out of sync as topics are added."""
+    by_subject: dict[str, list[str]] = {s: [] for s in SUBJECTS}
+    for topic in TOPICS:
+        by_subject[_subject_for_topic(topic)].append(topic)
+    return by_subject
+
+
 @app.get("/settings")
 def get_settings():
     conn = get_db()
     cur = conn.cursor()
     grade_level = _get_grade_level(cur)
     subjects = _get_subjects(cur)
+    topics = _get_topics(cur)
     conn.close()
-    return {"grade_level": grade_level, "subjects": subjects}
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics}
 
 
-def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
+def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics: list[str] | None) -> str:
     """New settings take effect the moment a day's main set (round 0) is first
-    created - whatever grade/subjects are current at that moment, via
+    created - whatever grade/subjects/topics are current at that moment, via
     _get_or_create_daily_set. They do NOT retroactively change a set that
     already exists for today, graded or not: once a set exists, a parent may
     already have viewed or printed it, and a kid may already be answering it
@@ -516,14 +546,19 @@ def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
     So: an existing set is simply immutable from here on, same as bonus
     rounds already were."""
     today = date.today().isoformat()
-    cur.execute("SELECT id, grade, subjects FROM daily_sets WHERE date = ? AND round = 0", (today,))
+    cur.execute("SELECT id, grade, subjects, topics FROM daily_sets WHERE date = ? AND round = 0", (today,))
     row = cur.fetchone()
     if row is None:
         return "no_set_yet"
 
-    _, existing_grade, existing_subjects_json = row
+    _, existing_grade, existing_subjects_json, existing_topics_json = row
     existing_subjects = json.loads(existing_subjects_json)
-    if existing_grade == grade_level and sorted(existing_subjects) == sorted(subjects):
+    existing_topics = json.loads(existing_topics_json) if existing_topics_json else None
+    if (
+        existing_grade == grade_level
+        and sorted(existing_subjects) == sorted(subjects)
+        and sorted(existing_topics or []) == sorted(topics or [])
+    ):
         return "unchanged"
 
     return "locked"
@@ -533,22 +568,31 @@ def _apply_settings_to_today(cur, grade_level: int, subjects: list[str]) -> str:
 def update_settings(body: dict):
     grade_level = body.get("grade_level")
     subjects = body.get("subjects")
+    topics = body.get("topics")
 
     if not isinstance(grade_level, int) or not (1 <= grade_level <= 12):
         raise HTTPException(status_code=400, detail="grade_level must be an integer between 1 and 12.")
     if not isinstance(subjects, list) or not subjects or not all(s in SUBJECTS for s in subjects):
         raise HTTPException(status_code=400, detail=f"subjects must be a non-empty list from {SUBJECTS}.")
+    if topics is not None:
+        if not isinstance(topics, list) or not all(isinstance(t, str) and t in TOPICS for t in topics):
+            raise HTTPException(status_code=400, detail="topics must be a list of valid topic keys, or null.")
+        # Drop any topic that doesn't belong to one of the selected subjects
+        # (e.g. a subject was deselected after the topic was picked). If
+        # nothing's left, that just means "no topic restriction" - same as
+        # not filtering by topic at all, not an error.
+        topics = [t for t in topics if _subject_for_topic(t) in subjects] or None
 
     conn = get_db()
     cur = conn.cursor()
     cur.execute(
-        "UPDATE app_settings SET grade_level = ?, subjects = ? WHERE id = 1",
-        (grade_level, json.dumps(subjects)),
+        "UPDATE app_settings SET grade_level = ?, subjects = ?, topics = ? WHERE id = 1",
+        (grade_level, json.dumps(subjects), json.dumps(topics) if topics else None),
     )
-    today_status = _apply_settings_to_today(cur, grade_level, subjects)
+    today_status = _apply_settings_to_today(cur, grade_level, subjects, topics)
     conn.commit()
     conn.close()
-    return {"grade_level": grade_level, "subjects": subjects, "today_status": today_status}
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "today_status": today_status}
 
 
 @app.post("/grade")
