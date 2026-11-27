@@ -234,15 +234,17 @@ def _bank_pool(cur, topic: str, grade: int) -> list[int]:
     return [row[0] for row in cur.fetchall()]
 
 
-def _fill_from_bank(cur, counts: dict, grade: int) -> tuple[list[int], dict]:
+def _fill_from_bank(cur, counts: dict, grade: int, exclude_ids: set[int] = frozenset()) -> tuple[list[int], dict]:
     """Sample as close to `counts` (topic -> desired count) as possible, purely
-    from the existing bank for this grade - no live API call. If a topic is
-    short, the gap is made up from any other topic in `counts` that has
-    leftover supply, so the total still gets as close to sum(counts) as this
-    grade's bank currently allows. Returns (selected_ids, pool_sizes) where
-    pool_sizes is each topic's available count *before* this draw, used by the
-    caller to decide what needs a background top-up."""
-    pools = {topic: _bank_pool(cur, topic, grade) for topic in counts}
+    from the existing bank for this grade - no live API call. `exclude_ids` is
+    skipped entirely (e.g. questions already used in another round the same
+    day, so a bonus round doesn't repeat what the main set just asked). If a
+    topic is short, the gap is made up from any other topic in `counts` that
+    has leftover supply, so the total still gets as close to sum(counts) as
+    this grade's bank currently allows. Returns (selected_ids, pool_sizes)
+    where pool_sizes is each topic's available (non-excluded) count *before*
+    this draw, used by the caller to decide what needs a background top-up."""
+    pools = {topic: [qid for qid in _bank_pool(cur, topic, grade) if qid not in exclude_ids] for topic in counts}
     pool_sizes = {topic: len(pool) for topic, pool in pools.items()}
 
     selected: list[int] = []
@@ -301,7 +303,7 @@ def _schedule_replenish(background_tasks: BackgroundTasks, grade: int, topic: st
     background_tasks.add_task(_replenish_topic, grade, topic)
 
 
-def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks) -> list[int]:
+def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks, exclude_ids: set[int] = frozenset()) -> list[int]:
     weights = _topic_weights(cur, subjects)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
@@ -310,7 +312,7 @@ def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: 
     # generated questions) - no live API call in this request path. The static
     # starter bank is 4th-grade only, so a cold grade/topic can come back with
     # fewer than DAILY_SET_SIZE until its bank has grown enough.
-    selected, pool_sizes = _fill_from_bank(cur, counts, grade)
+    selected, pool_sizes = _fill_from_bank(cur, counts, grade, exclude_ids)
     random.shuffle(selected)
 
     # Keep each used topic's bank topped up in the background so today's
@@ -329,7 +331,12 @@ def _get_or_create_daily_set(cur, target_date: str, background_tasks: Background
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
-        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks)
+        # Exclude questions already used in any other round for this same
+        # date, so a bonus round (or the main set, if a bonus round somehow
+        # exists first) doesn't repeat what the student just answered.
+        cur.execute("SELECT question_ids FROM daily_sets WHERE date = ? AND round != ?", (target_date, round))
+        exclude_ids = {qid for (ids_json,) in cur.fetchall() for qid in json.loads(ids_json)}
+        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids)
         cur.execute(
             "INSERT INTO daily_sets (date, round, question_ids, grade, subjects) VALUES (?, ?, ?, ?, ?)",
             (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects)),
