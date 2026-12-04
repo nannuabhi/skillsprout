@@ -1,6 +1,12 @@
 // Use whatever host the page was loaded from (localhost, or a LAN IP when
 // opened from a phone) so the API call lands on the same machine as the page.
-export const API_BASE = `http://${window.location.hostname}:8010`;
+//
+// In production, a reverse proxy (Caddy) serves this frontend and the API
+// from the same origin, so a relative path works and needs no CORS config
+// at all - set via VITE_API_BASE at build time (e.g. "/api"). Local dev/LAN
+// use never sets that var, so the hostname-based fallback below is
+// unchanged for them.
+export const API_BASE = import.meta.env.VITE_API_BASE || `http://${window.location.hostname}:8010`;
 
 export type AnswerMode = "multiple_choice" | "free_response";
 
