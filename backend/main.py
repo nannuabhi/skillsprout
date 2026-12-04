@@ -1,9 +1,11 @@
 import json
 import random
+import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
+from difflib import SequenceMatcher
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 
 from question_bank import QUESTIONS, TOPICS, SUBJECTS, TOPIC_SUBJECTS
@@ -29,6 +31,8 @@ RECENT_SETS_FOR_WEIGHTING = 3  # "last 2-3 days" with graded results (all rounds
 MIN_TOPIC_WEIGHT = 0.15  # floor so even mastered topics still get reviewed sometimes
 MIN_BANK_PER_TOPIC = 10  # below this, top up that topic/grade in the background
 REPLENISH_BATCH_SIZE = 10  # how many questions a background top-up generates at once
+RESKIN_LOOKBACK_DAYS = 14  # how far back to avoid resurfacing a reskinned repeat
+RESKIN_SKELETON_THRESHOLD = 0.60  # see _is_reskin
 
 # In-process guard so a burst of requests (e.g. rapid settings changes, or
 # Today's Questions + Answer Key loading around the same time) doesn't queue
@@ -37,12 +41,48 @@ _replenish_in_progress: set[tuple[int, str]] = set()
 
 
 def get_db():
-    return sqlite3.connect(DB)
+    # WAL mode lets readers and writers proceed concurrently instead of
+    # blocking on each other; busy_timeout makes a connection retry for a
+    # while instead of immediately raising "database is locked" when two
+    # writers (e.g. a background replenish commit and a /grade request)
+    # land at the same moment. check_same_thread=False: each connection is
+    # still only ever used by one request/task at a time, never concurrently
+    # from two threads - but FastAPI's sync-dependency generators (db_conn)
+    # can run the generator's setup and its `finally` teardown on different
+    # threadpool worker threads for the same request, which sqlite3 refuses
+    # by default even though nothing is actually concurrent here.
+    conn = sqlite3.connect(DB, timeout=30.0, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+def db_conn():
+    # A FastAPI dependency instead of each route calling get_db()/conn.close()
+    # itself - the `finally` here closes the connection (and releases any
+    # write lock it holds) no matter how the route exits, including a raised
+    # exception partway through. Routes that called get_db() directly used to
+    # skip conn.close() on their error paths, leaking a connection per failed
+    # request; those leaked write locks piled up over a long-running session
+    # until every request calling _get_or_create_daily_set stalled for the
+    # full busy_timeout and the app looked hung ("not loading").
+    conn = get_db()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 @app.on_event("startup")
 def startup():
     conn = get_db()
+    try:
+        _run_startup(conn)
+    finally:
+        conn.close()
+
+
+def _run_startup(conn):
     cur = conn.cursor()
     cur.execute("""
         CREATE TABLE IF NOT EXISTS questions (
@@ -98,6 +138,8 @@ def startup():
         "ALTER TABLE app_settings ADD COLUMN subjects TEXT NOT NULL DEFAULT '[\"math\",\"science\",\"english\"]'",
         "ALTER TABLE daily_sets ADD COLUMN topics TEXT",
         "ALTER TABLE app_settings ADD COLUMN topics TEXT",
+        "ALTER TABLE daily_sets ADD COLUMN answer_mode TEXT NOT NULL DEFAULT 'multiple_choice'",
+        "ALTER TABLE app_settings ADD COLUMN answer_mode TEXT NOT NULL DEFAULT 'multiple_choice'",
     ):
         try:
             cur.execute(ddl)
@@ -156,7 +198,6 @@ def startup():
             )
 
     conn.commit()
-    conn.close()
 
 
 def _get_grade_level(cur) -> int:
@@ -167,6 +208,11 @@ def _get_grade_level(cur) -> int:
 def _get_subjects(cur) -> list[str]:
     cur.execute("SELECT subjects FROM app_settings WHERE id = 1")
     return json.loads(cur.fetchone()[0])
+
+
+def _get_answer_mode(cur) -> str:
+    cur.execute("SELECT answer_mode FROM app_settings WHERE id = 1")
+    return cur.fetchone()[0]
 
 
 def _get_topics(cur) -> list[str] | None:
@@ -251,41 +297,154 @@ def _subject_for_topic(topic: str) -> str:
     return TOPIC_SUBJECTS.get(topic, "unknown")
 
 
-def _bank_pool(cur, topic: str, grade: int) -> list[int]:
-    cur.execute("SELECT id FROM questions WHERE topic = ? AND grade = ?", (topic, grade))
-    return [row[0] for row in cur.fetchall()]
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
 
-def _fill_from_bank(cur, counts: dict, grade: int, exclude_ids: set[int] = frozenset()) -> tuple[list[int], dict]:
+def _skeleton(question: str) -> str:
+    """Normalize a question for structural comparison: numbers collapsed to
+    a single placeholder so wording can be compared independent of which
+    specific numbers appear."""
+    text = _NUMBER_RE.sub("#", question.lower())
+    text = re.sub(r"[^\w\s#]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _answer_text(choices_json: str, answer: str) -> str:
+    return json.loads(choices_json)[answer].strip().lower()
+
+
+def _is_reskin(q1: str, a1: str, q2: str, a2: str) -> bool:
+    """True when two questions look like the same fact/scenario wearing a
+    different name or wording - not just the same template reused with
+    different numbers (that's fine; it's normal practice variety, and is
+    explicitly NOT what this flags). Requires:
+    - the correct answer to match (different inputs almost always produce
+      a different answer), and
+    - if either question contains numbers, those numeric tokens must match
+      too (so two problems that coincidentally land on the same answer from
+      genuinely different inputs - e.g. two different median-of-a-list
+      problems - aren't mistaken for a repeat), and
+    - a high text-skeleton similarity, so the sentence itself reads as the
+      same question, not just a thematically related one.
+    This is a heuristic, not true understanding - it can occasionally flag
+    two genuinely different questions that happen to share both an answer
+    and most of their wording (e.g. "how many sides does a hexagon have"
+    vs "how many lines of symmetry does a hexagon have", which are
+    unrelated facts that both happen to equal 6). That kind of rare false
+    positive just makes sampling a little more conservative about variety;
+    it doesn't merge or hide any actual question."""
+    if a1 != a2:
+        return False
+    n1, n2 = _NUMBER_RE.findall(q1), _NUMBER_RE.findall(q2)
+    if (n1 or n2) and n1 != n2:
+        return False
+    return SequenceMatcher(None, _skeleton(q1), _skeleton(q2)).ratio() >= RESKIN_SKELETON_THRESHOLD
+
+
+def _recently_used_questions(cur, before_date: str, days: int = RESKIN_LOOKBACK_DAYS) -> list[tuple[str, str]]:
+    """(question, answer_text) pairs used in any daily set in the `days`
+    before `before_date`, so a new draw can avoid reskinning them even
+    though they're not literally the same question id."""
+    cutoff = (date.fromisoformat(before_date) - timedelta(days=days)).isoformat()
+    cur.execute("SELECT question_ids FROM daily_sets WHERE date >= ? AND date < ?", (cutoff, before_date))
+    ids = {qid for (ids_json,) in cur.fetchall() for qid in json.loads(ids_json)}
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    cur.execute(f"SELECT question, choices, answer FROM questions WHERE id IN ({placeholders})", list(ids))
+    return [(question, _answer_text(choices, answer)) for question, choices, answer in cur.fetchall()]
+
+
+def _bank_pool(cur, topic: str, grade: int) -> dict[int, tuple[str, str]]:
+    # The bank has accumulated some exact-text duplicates from past live
+    # generations (the LLM occasionally regenerates a question it already
+    # wrote). Collapse those to one id per unique question text so sampling
+    # never offers what looks like the same question twice, without
+    # deleting the extra rows (old daily_sets/question_ids may still
+    # reference them). Returns id -> (question, answer_text) so callers can
+    # also run reskin comparisons without a second query per candidate.
+    cur.execute("SELECT id, question, choices, answer FROM questions WHERE topic = ? AND grade = ? ORDER BY id", (topic, grade))
+    seen_text = set()
+    pool: dict[int, tuple[str, str]] = {}
+    for qid, question, choices, answer in cur.fetchall():
+        if question in seen_text:
+            continue
+        seen_text.add(question)
+        pool[qid] = (question, _answer_text(choices, answer))
+    return pool
+
+
+def _fill_from_bank(
+    cur, counts: dict, grade: int, exclude_ids: set[int] = frozenset(), avoid: list[tuple[str, str]] = ()
+) -> tuple[list[int], dict]:
     """Sample as close to `counts` (topic -> desired count) as possible, purely
     from the existing bank for this grade - no live API call. `exclude_ids` is
     skipped entirely (e.g. questions already used in another round the same
-    day, so a bonus round doesn't repeat what the main set just asked). If a
-    topic is short, the gap is made up from any other topic in `counts` that
-    has leftover supply, so the total still gets as close to sum(counts) as
-    this grade's bank currently allows. Returns (selected_ids, pool_sizes)
-    where pool_sizes is each topic's available (non-excluded) count *before*
-    this draw, used by the caller to decide what needs a background top-up."""
-    pools = {topic: [qid for qid in _bank_pool(cur, topic, grade) if qid not in exclude_ids] for topic in counts}
-    pool_sizes = {topic: len(pool) for topic, pool in pools.items()}
+    day, so a bonus round doesn't repeat what the main set just asked).
+    `avoid` is a list of (question, answer_text) pairs - e.g. from recent
+    days - that a pick must not be a reskin of; picks made during this same
+    draw are added to that avoid-list too, so two reskins of each other
+    can't both land in the same set. If a topic is short, the gap is made up
+    from any other topic in `counts` that has leftover supply, so the total
+    still gets as close to sum(counts) as this grade's bank currently
+    allows. Returns (selected_ids, fresh_counts) where fresh_counts is each
+    topic's available (non-excluded, non-reskin-of-something-recent) count
+    *before* this draw, used by the caller to decide what needs a background
+    top-up."""
+    pools = {topic: {qid: qa for qid, qa in _bank_pool(cur, topic, grade).items() if qid not in exclude_ids}
+             for topic in counts}
+
+    avoid_list = list(avoid)
+
+    def blocked(question: str, answer: str) -> bool:
+        return any(_is_reskin(question, answer, other_q, other_a) for other_q, other_a in avoid_list)
+
+    # Raw bank size looks "healthy" even when nearly the whole bank is a
+    # reskin of something used in the last RESKIN_LOOKBACK_DAYS days - for a
+    # small bank that gets reused daily, that's most of it within two weeks.
+    # Counting only what's actually still fresh (not blocked against today's
+    # avoid list) is what should decide whether to schedule a background
+    # top-up; using the raw size here meant replenishment never fired and a
+    # requested set could come back far short of DAILY_SET_SIZE with no
+    # top-up ever queued to fix it.
+    fresh_counts = {
+        topic: sum(1 for question, answer in pool.values() if not blocked(question, answer))
+        for topic, pool in pools.items()
+    }
 
     selected: list[int] = []
     needed = dict(counts)
     for topic, pool in pools.items():
-        take = min(needed[topic], len(pool))
-        chosen = random.sample(pool, take) if take else []
+        ids = list(pool.keys())
+        random.shuffle(ids)
+        take = needed[topic]
+        chosen: list[int] = []
+        for qid in ids:
+            if len(chosen) >= take:
+                break
+            question, answer = pool[qid]
+            if blocked(question, answer):
+                continue
+            chosen.append(qid)
+            avoid_list.append((question, answer))
+            del pool[qid]
         selected.extend(chosen)
-        chosen_set = set(chosen)
-        pools[topic] = [qid for qid in pool if qid not in chosen_set]
-        needed[topic] -= take
+        needed[topic] -= len(chosen)
 
     shortfall = sum(needed.values())
     if shortfall > 0:
-        leftover = [qid for pool in pools.values() for qid in pool]
+        leftover = [(qid, qa) for pool in pools.values() for qid, qa in pool.items()]
         random.shuffle(leftover)
-        selected.extend(leftover[:shortfall])
+        for qid, (question, answer) in leftover:
+            if shortfall <= 0:
+                break
+            if blocked(question, answer):
+                continue
+            selected.append(qid)
+            avoid_list.append((question, answer))
+            shortfall -= 1
 
-    return selected, pool_sizes
+    return selected, fresh_counts
 
 
 def _replenish_topic(grade: int, topic: str):
@@ -304,15 +463,28 @@ def _replenish_topic(grade: int, topic: str):
             return  # bank just stays as-is; this is best-effort, not user-facing
 
         conn = get_db()
-        cur = conn.cursor()
-        for q in generated:
-            cur.execute(
-                "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
-                "VALUES (?, ?, ?, ?, ?, 'generated', ?)",
-                (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"], grade),
-            )
-        conn.commit()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT question, choices, answer FROM questions WHERE topic = ? AND grade = ?", (topic, grade))
+            existing = [(question, _answer_text(choices, answer)) for question, choices, answer in cur.fetchall()]
+            existing_text = {q for q, _ in existing}
+            for q in generated:
+                question = q["question"]
+                if question in existing_text:
+                    continue  # LLM regenerated a question already in the bank - skip it
+                answer_text = q["choices"][q["answer"]].strip().lower()
+                if any(_is_reskin(question, answer_text, other_q, other_a) for other_q, other_a in existing):
+                    continue  # LLM regenerated the same fact/scenario with a cosmetic reword - skip it
+                existing_text.add(question)
+                existing.append((question, answer_text))
+                cur.execute(
+                    "INSERT INTO questions (subject, topic, question, choices, answer, source, grade) "
+                    "VALUES (?, ?, ?, ?, ?, 'generated', ?)",
+                    (q["subject"], q["topic"], q["question"], json.dumps(q["choices"]), q["answer"], grade),
+                )
+            conn.commit()
+        finally:
+            conn.close()
     finally:
         _replenish_in_progress.discard(key)
 
@@ -325,48 +497,57 @@ def _schedule_replenish(background_tasks: BackgroundTasks, grade: int, topic: st
     background_tasks.add_task(_replenish_topic, grade, topic)
 
 
-def _generate_daily_set(cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks, exclude_ids: set[int] = frozenset(), topics: list[str] | None = None) -> list[int]:
+def _generate_daily_set(
+    cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks,
+    exclude_ids: set[int] = frozenset(), topics: list[str] | None = None, target_date: str | None = None,
+) -> list[int]:
     weights = _topic_weights(cur, subjects, topics)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
+
+    # Avoid reskinning (same scenario/numbers, reworded) anything used in the
+    # last couple weeks, not just the exact exclude_ids from other rounds
+    # today - see _is_reskin.
+    avoid = _recently_used_questions(cur, target_date) if target_date else []
 
     # Always serve instantly from the existing bank (static + previously
     # generated questions) - no live API call in this request path. The static
     # starter bank is 4th-grade only, so a cold grade/topic can come back with
     # fewer than DAILY_SET_SIZE until its bank has grown enough.
-    selected, pool_sizes = _fill_from_bank(cur, counts, grade, exclude_ids)
+    selected, fresh_counts = _fill_from_bank(cur, counts, grade, exclude_ids, avoid)
     random.shuffle(selected)
 
     # Keep each used topic's bank topped up in the background so today's
     # shortfall (if any) is less likely next time, and the bank stays ahead of
     # demand generally. Never blocks this request.
-    for topic, pool_size in pool_sizes.items():
-        if pool_size < MIN_BANK_PER_TOPIC:
+    for topic, fresh_count in fresh_counts.items():
+        if fresh_count < MIN_BANK_PER_TOPIC:
             _schedule_replenish(background_tasks, grade, topic)
 
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str], list[str] | None]:
-    cur.execute("SELECT id, question_ids, grade, subjects, topics FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
+def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str], list[str] | None, str]:
+    cur.execute("SELECT id, question_ids, grade, subjects, topics, answer_mode FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
         topics = _get_topics(cur)
+        answer_mode = _get_answer_mode(cur)
         # Exclude questions already used in any other round for this same
         # date, so a bonus round (or the main set, if a bonus round somehow
         # exists first) doesn't repeat what the student just answered.
         cur.execute("SELECT question_ids FROM daily_sets WHERE date = ? AND round != ?", (target_date, round))
         exclude_ids = {qid for (ids_json,) in cur.fetchall() for qid in json.loads(ids_json)}
-        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids, topics)
+        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids, topics, target_date)
         cur.execute(
-            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects, topics) VALUES (?, ?, ?, ?, ?, ?)",
-            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects), json.dumps(topics) if topics else None),
+            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects, topics, answer_mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode),
         )
-        return cur.lastrowid, question_ids, grade, subjects, topics
-    daily_set_id, question_ids_json, grade, subjects_json, topics_json = row
-    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json), (json.loads(topics_json) if topics_json else None)
+        return cur.lastrowid, question_ids, grade, subjects, topics, answer_mode
+    daily_set_id, question_ids_json, grade, subjects_json, topics_json, answer_mode = row
+    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json), (json.loads(topics_json) if topics_json else None), answer_mode
 
 
 def _next_round(cur, target_date: str) -> int:
@@ -375,37 +556,36 @@ def _next_round(cur, target_date: str) -> int:
 
 
 @app.get("/daily-set")
-def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0):
+def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0, conn=Depends(db_conn)):
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    daily_set_id, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
     for i, qid in enumerate(question_ids):
         q = _question_by_id(cur, qid)
-        questions.append({
+        question = {
             "number": i + 1,
             "id": qid,
             "subject": q["subject"],
             "topic": q["topic"],
             "question": q["question"],
-            "choices": q["choices"],
-        })
+        }
+        if answer_mode != "free_response":
+            question["choices"] = q["choices"]
+        questions.append(question)
 
-    conn.close()
-    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
+    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
 
 
 @app.get("/answer-key")
-def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0):
+def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, round: int = 0, conn=Depends(db_conn)):
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
 
-    _, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    _, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -421,17 +601,15 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
             "answer_text": q["choices"][q["answer"]],
         })
 
-    conn.close()
-    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
+    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
 
 
 @app.get("/daily-set/pending")
-def get_pending_sets():
+def get_pending_sets(conn=Depends(db_conn)):
     """Every (date, round) that has a generated set but no graded results yet,
     oldest first - lets Submit Answer Sheet default to whichever day actually
     needs grading instead of always assuming 'today' (which silently grades
     the wrong day if yesterday's sheet never got submitted)."""
-    conn = get_db()
     cur = conn.cursor()
     cur.execute("""
         SELECT date, round FROM daily_sets
@@ -439,53 +617,50 @@ def get_pending_sets():
         ORDER BY date ASC, round ASC
     """)
     pending = [{"date": d, "round": r} for d, r in cur.fetchall()]
-    conn.close()
     return {"pending": pending}
 
 
 @app.get("/daily-set/rounds")
-def get_rounds(for_date: str = None):
+def get_rounds(for_date: str = None, conn=Depends(db_conn)):
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
     cur.execute("SELECT round FROM daily_sets WHERE date = ? ORDER BY round", (target_date,))
     rounds = [row[0] for row in cur.fetchall()]
-    conn.close()
     return {"date": target_date, "rounds": rounds}
 
 
 @app.post("/daily-set/extra")
-def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None):
+def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None, conn=Depends(db_conn)):
     """Manually generate an additional practice round for a date (beyond the
     one default daily set), e.g. for a parent who wants to give the kid more
     practice on a given day. Uses the same adaptive bank-sampling as the main
     set - bonus rounds are full-strength practice, not a special reduced mode."""
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
 
     next_round = _next_round(cur, target_date)
-    daily_set_id, question_ids, grade, subjects, topics = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
+    daily_set_id, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
     conn.commit()
 
     questions = []
     for i, qid in enumerate(question_ids):
         q = _question_by_id(cur, qid)
-        questions.append({
+        question = {
             "number": i + 1,
             "id": qid,
             "subject": q["subject"],
             "topic": q["topic"],
             "question": q["question"],
-            "choices": q["choices"],
-        })
+        }
+        if answer_mode != "free_response":
+            question["choices"] = q["choices"]
+        questions.append(question)
 
-    conn.close()
-    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "questions": questions}
+    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
 
 
 @app.delete("/daily-set")
-def delete_round(for_date: str = None, round: int = None):
+def delete_round(for_date: str = None, round: int = None, conn=Depends(db_conn)):
     """Remove a bonus round a parent decides they don't want after all
     (e.g. created just to try the feature). The main set (round 0) can't be
     deleted this way - it's always the baseline for the day."""
@@ -493,20 +668,17 @@ def delete_round(for_date: str = None, round: int = None):
         raise HTTPException(status_code=400, detail="Only bonus rounds (round > 0) can be removed, not the main set.")
 
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
 
     cur.execute("SELECT id FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
-        conn.close()
         raise HTTPException(status_code=404, detail=f"No set exists for {target_date} round {round}.")
 
     daily_set_id = row[0]
     cur.execute("DELETE FROM results WHERE daily_set_id = ?", (daily_set_id,))
     cur.execute("DELETE FROM daily_sets WHERE id = ?", (daily_set_id,))
     conn.commit()
-    conn.close()
     return {"date": target_date, "round": round, "deleted": True}
 
 
@@ -522,17 +694,16 @@ def get_topics():
 
 
 @app.get("/settings")
-def get_settings():
-    conn = get_db()
+def get_settings(conn=Depends(db_conn)):
     cur = conn.cursor()
     grade_level = _get_grade_level(cur)
     subjects = _get_subjects(cur)
     topics = _get_topics(cur)
-    conn.close()
-    return {"grade_level": grade_level, "subjects": subjects, "topics": topics}
+    answer_mode = _get_answer_mode(cur)
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode}
 
 
-def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics: list[str] | None) -> str:
+def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics: list[str] | None, answer_mode: str) -> str:
     """New settings take effect the moment a day's main set (round 0) is first
     created - whatever grade/subjects/topics are current at that moment, via
     _get_or_create_daily_set. They do NOT retroactively change a set that
@@ -546,29 +717,34 @@ def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics:
     So: an existing set is simply immutable from here on, same as bonus
     rounds already were."""
     today = date.today().isoformat()
-    cur.execute("SELECT id, grade, subjects, topics FROM daily_sets WHERE date = ? AND round = 0", (today,))
+    cur.execute("SELECT id, grade, subjects, topics, answer_mode FROM daily_sets WHERE date = ? AND round = 0", (today,))
     row = cur.fetchone()
     if row is None:
         return "no_set_yet"
 
-    _, existing_grade, existing_subjects_json, existing_topics_json = row
+    _, existing_grade, existing_subjects_json, existing_topics_json, existing_answer_mode = row
     existing_subjects = json.loads(existing_subjects_json)
     existing_topics = json.loads(existing_topics_json) if existing_topics_json else None
     if (
         existing_grade == grade_level
         and sorted(existing_subjects) == sorted(subjects)
         and sorted(existing_topics or []) == sorted(topics or [])
+        and existing_answer_mode == answer_mode
     ):
         return "unchanged"
 
     return "locked"
 
 
+ANSWER_MODES = ("multiple_choice", "free_response")
+
+
 @app.post("/settings")
-def update_settings(body: dict):
+def update_settings(body: dict, conn=Depends(db_conn)):
     grade_level = body.get("grade_level")
     subjects = body.get("subjects")
     topics = body.get("topics")
+    answer_mode = body.get("answer_mode", "multiple_choice")
 
     if not isinstance(grade_level, int) or not (1 <= grade_level <= 12):
         raise HTTPException(status_code=400, detail="grade_level must be an integer between 1 and 12.")
@@ -582,31 +758,29 @@ def update_settings(body: dict):
         # nothing's left, that just means "no topic restriction" - same as
         # not filtering by topic at all, not an error.
         topics = [t for t in topics if _subject_for_topic(t) in subjects] or None
+    if answer_mode not in ANSWER_MODES:
+        raise HTTPException(status_code=400, detail=f"answer_mode must be one of {ANSWER_MODES}.")
 
-    conn = get_db()
     cur = conn.cursor()
     cur.execute(
-        "UPDATE app_settings SET grade_level = ?, subjects = ?, topics = ? WHERE id = 1",
-        (grade_level, json.dumps(subjects), json.dumps(topics) if topics else None),
+        "UPDATE app_settings SET grade_level = ?, subjects = ?, topics = ?, answer_mode = ? WHERE id = 1",
+        (grade_level, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode),
     )
-    today_status = _apply_settings_to_today(cur, grade_level, subjects, topics)
+    today_status = _apply_settings_to_today(cur, grade_level, subjects, topics, answer_mode)
     conn.commit()
-    conn.close()
-    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "today_status": today_status}
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "today_status": today_status}
 
 
 @app.post("/grade")
-async def grade(for_date: str = None, round: int = 0, files: list[UploadFile] = File(...)):
+async def grade(for_date: str = None, round: int = 0, files: list[UploadFile] = File(...), conn=Depends(db_conn)):
     target_date = for_date or date.today().isoformat()
-    conn = get_db()
     cur = conn.cursor()
 
-    cur.execute("SELECT id, question_ids FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
+    cur.execute("SELECT id, question_ids, answer_mode FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
-        conn.close()
         raise HTTPException(status_code=404, detail=f"No daily set exists for {target_date} (round {round}) yet.")
-    daily_set_id, question_ids_json = row
+    daily_set_id, question_ids_json, answer_mode = row
     question_ids = json.loads(question_ids_json)
 
     answer_key = []
@@ -617,42 +791,47 @@ async def grade(for_date: str = None, round: int = 0, files: list[UploadFile] = 
             "question": q["question"],
             "choices": q["choices"],
             "answer": q["answer"],
+            "answer_text": q["choices"][q["answer"]],
         })
 
     pages = [((await f.read()), f.content_type or "image/jpeg") for f in files]
 
+    # Any uncaught exception here becomes a bare 500 that skips the CORS
+    # middleware, so the browser only reports "Load failed" - turn every
+    # failure into an HTTPException so the real reason reaches the UI.
     try:
-        graded = grade_answer_sheet(pages, answer_key)
+        graded = grade_answer_sheet(pages, answer_key, answer_mode)
+        graded_by_number = {int(item["number"]): item for item in graded}
     except GradingError as e:
-        conn.close()
         raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Grading crashed: {type(e).__name__}: {e}")
 
-    graded_by_number = {item["number"]: item for item in graded}
-
-    cur.execute("DELETE FROM results WHERE daily_set_id = ?", (daily_set_id,))
-    results_out = []
-    for i, qid in enumerate(question_ids):
-        number = i + 1
-        q = _question_by_id(cur, qid)
-        g = graded_by_number.get(number, {"student_answer": None, "correct": False})
-        cur.execute(
-            "INSERT INTO results (daily_set_id, question_id, subject, topic, student_answer, correct) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (daily_set_id, qid, q["subject"], q["topic"], g.get("student_answer"), 1 if g.get("correct") else 0),
-        )
-        results_out.append({
-            "number": number,
-            "subject": q["subject"],
-            "topic": q["topic"],
-            "question": q["question"],
-            "student_answer": g.get("student_answer"),
-            "correct_answer": q["answer"],
-            "correct_answer_text": q["choices"][q["answer"]],
-            "correct": bool(g.get("correct")),
-        })
-
-    conn.commit()
-    conn.close()
+    try:
+        cur.execute("DELETE FROM results WHERE daily_set_id = ?", (daily_set_id,))
+        results_out = []
+        for i, qid in enumerate(question_ids):
+            number = i + 1
+            q = _question_by_id(cur, qid)
+            g = graded_by_number.get(number, {"student_answer": None, "correct": False})
+            cur.execute(
+                "INSERT INTO results (daily_set_id, question_id, subject, topic, student_answer, correct) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (daily_set_id, qid, q["subject"], q["topic"], g.get("student_answer"), 1 if g.get("correct") else 0),
+            )
+            results_out.append({
+                "number": number,
+                "subject": q["subject"],
+                "topic": q["topic"],
+                "question": q["question"],
+                "student_answer": g.get("student_answer"),
+                "correct_answer": q["answer"],
+                "correct_answer_text": q["choices"][q["answer"]],
+                "correct": bool(g.get("correct")),
+            })
+        conn.commit()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Saving results failed: {type(e).__name__}: {e}")
 
     total = len(results_out)
     correct = sum(1 for r in results_out if r["correct"])
@@ -660,8 +839,7 @@ async def grade(for_date: str = None, round: int = 0, files: list[UploadFile] = 
 
 
 @app.get("/performance")
-def performance():
-    conn = get_db()
+def performance(conn=Depends(db_conn)):
     cur = conn.cursor()
     cur.execute("""
         SELECT ds.date, r.topic, SUM(r.correct), COUNT(*)
@@ -671,7 +849,6 @@ def performance():
         ORDER BY ds.date DESC
     """)
     rows = cur.fetchall()
-    conn.close()
     return [
         {"date": d, "topic": t, "correct": c, "total": total}
         for d, t, c, total in rows

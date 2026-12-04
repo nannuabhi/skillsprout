@@ -11,7 +11,7 @@ class GradingError(Exception):
     pass
 
 
-def _build_prompt(answer_key: list[dict]) -> str:
+def _build_prompt_multiple_choice(answer_key: list[dict]) -> str:
     lines = []
     for item in answer_key:
         choices_text = ", ".join(f"{letter}) {text}" for letter, text in item["choices"].items())
@@ -29,10 +29,32 @@ markdown code fences, like:
 If a question's answer is illegible, blank, or ambiguous, use "student_answer": null and "correct": false."""
 
 
-def grade_answer_sheet(pages: list[tuple[bytes, str]], answer_key: list[dict]) -> list[dict]:
+def _build_prompt_free_response(answer_key: list[dict]) -> str:
+    lines = [f"{item['number']}. {item['question']} Correct answer: {item['answer_text']}" for item in answer_key]
+    key_text = "\n".join(lines)
+    return f"""This is a photo of a student's completed answer sheet for a numbered quiz with no
+multiple-choice options - the student had to write their own answer for each question, not
+circle one. Here is the answer key, in question-number order:
+
+{key_text}
+
+For each question number, read what the student wrote as their answer. Judge it correct if it
+matches the correct answer's value or meaning, even if formatted or worded differently (e.g.
+"3000" vs "3,000" vs "3000 cm" when the unit is implied by the question, an equivalent fraction,
+or a reasonable paraphrase of a short written answer). Respond with ONLY a JSON array, no other
+text and no markdown code fences, like:
+[{{"number": 1, "student_answer": "12 cm", "correct": true}}, {{"number": 2, "student_answer": null, "correct": false}}]
+"student_answer" should be exactly what the student wrote, as text. If a question's answer is
+illegible or blank, use "student_answer": null and "correct": false."""
+
+
+def grade_answer_sheet(pages: list[tuple[bytes, str]], answer_key: list[dict], answer_mode: str = "multiple_choice") -> list[dict]:
     """
     pages: list of (image_bytes, media_type), in page order (page 1 first).
-    answer_key: list of {"number": int, "question": str, "choices": {"A": "...", ...}, "answer": "B"}
+    answer_key: list of {"number": int, "question": str, "choices": {"A": "...", ...},
+        "answer": "B", "answer_text": "..."}
+    answer_mode: "multiple_choice" (student circles a letter) or "free_response"
+        (student writes their own answer, no choices were shown).
     Returns: list of {"number": int, "student_answer": str|None, "correct": bool}
     """
     try:
@@ -40,7 +62,11 @@ def grade_answer_sheet(pages: list[tuple[bytes, str]], answer_key: list[dict]) -
     except RuntimeError as e:
         raise GradingError(str(e))
 
-    prompt = _build_prompt(answer_key)
+    prompt = (
+        _build_prompt_free_response(answer_key)
+        if answer_mode == "free_response"
+        else _build_prompt_multiple_choice(answer_key)
+    )
     if len(pages) > 1:
         prompt = (
             f"The student's answer sheet spans {len(pages)} pages, attached in order (page 1 first). "

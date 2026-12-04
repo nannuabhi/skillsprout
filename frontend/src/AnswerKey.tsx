@@ -48,7 +48,7 @@ export default function AnswerKey() {
             <tr key={q.number}>
               <td>{q.number}</td>
               <td>{q.question}</td>
-              <td>{q.answer}) {q.answer_text}</td>
+              <td>{data.answer_mode === "free_response" ? q.answer_text : `${q.answer}) ${q.answer_text}`}</td>
             </tr>
           ))}
         </tbody>

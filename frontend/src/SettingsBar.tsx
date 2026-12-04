@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
-import type { Settings, TopicsBySubject } from "./api";
+import type { AnswerMode, Settings, TopicsBySubject } from "./api";
 
 const GRADE_OPTIONS = [3, 4, 5, 6, 7, 8];
 const SUBJECT_OPTIONS: { key: string; label: string }[] = [
@@ -34,6 +34,7 @@ export default function SettingsBar() {
   const [gradeLevel, setGradeLevel] = useState<number | null>(null);
   const [subjects, setSubjects] = useState<string[] | null>(null);
   const [topics, setTopics] = useState<string[] | null>(null);
+  const [answerMode, setAnswerMode] = useState<AnswerMode | null>(null);
   const [topicsBySubject, setTopicsBySubject] = useState<TopicsBySubject | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -47,6 +48,7 @@ export default function SettingsBar() {
           setGradeLevel(data.grade_level);
           setSubjects(data.subjects);
           setTopics(data.topics);
+          setAnswerMode(data.answer_mode);
         })
         .catch(() => {});
     };
@@ -68,17 +70,22 @@ export default function SettingsBar() {
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, []);
 
-  const save = async (nextGrade: number, nextSubjects: string[], nextTopics: string[] | null) => {
+  const save = async (
+    nextGrade: number, nextSubjects: string[], nextTopics: string[] | null, nextAnswerMode: AnswerMode
+  ) => {
     setGradeLevel(nextGrade);
     setSubjects(nextSubjects);
     setTopics(nextTopics);
+    setAnswerMode(nextAnswerMode);
     setSaving(true);
     setMessage(null);
     try {
       const res = await fetch(`${API_BASE}/settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grade_level: nextGrade, subjects: nextSubjects, topics: nextTopics }),
+        body: JSON.stringify({
+          grade_level: nextGrade, subjects: nextSubjects, topics: nextTopics, answer_mode: nextAnswerMode,
+        }),
       });
       const data: SettingsUpdateResponse = await res.json();
       // The backend may have dropped topics belonging to a subject that was
@@ -91,16 +98,16 @@ export default function SettingsBar() {
   };
 
   const onGradeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!subjects) return;
-    save(Number(e.target.value), subjects, topics);
+    if (!subjects || !answerMode) return;
+    save(Number(e.target.value), subjects, topics, answerMode);
   };
 
   const toggleSubject = (key: string) => {
-    if (gradeLevel === null || !subjects) return;
+    if (gradeLevel === null || !subjects || !answerMode) return;
     const already = subjects.includes(key);
     if (already && subjects.length === 1) return; // keep at least one subject selected
     const next = already ? subjects.filter(s => s !== key) : [...subjects, key];
-    save(gradeLevel, next, topics);
+    save(gradeLevel, next, topics, answerMode);
   };
 
   const relevantTopics = (): string[] => {
@@ -109,17 +116,22 @@ export default function SettingsBar() {
   };
 
   const toggleTopic = (key: string) => {
-    if (gradeLevel === null || !subjects) return;
+    if (gradeLevel === null || !subjects || !answerMode) return;
     const relevant = relevantTopics();
     const current = topics ?? relevant; // null means "everything" is effectively included
     const isActive = current.includes(key);
     if (isActive && current.length === 1) return; // keep at least one topic active
     const next = isActive ? current.filter(t => t !== key) : [...current, key];
     // If everything relevant ends up included again, that's the same as no restriction.
-    save(gradeLevel, subjects, next.length === relevant.length ? null : next);
+    save(gradeLevel, subjects, next.length === relevant.length ? null : next, answerMode);
   };
 
-  if (gradeLevel === null || !subjects) return null;
+  const onAnswerModeChange = (mode: AnswerMode) => {
+    if (gradeLevel === null || !subjects || mode === answerMode) return;
+    save(gradeLevel, subjects, topics, mode);
+  };
+
+  if (gradeLevel === null || !subjects || !answerMode) return null;
 
   const relevant = relevantTopics();
   const activeTopics = topics ?? relevant;
@@ -157,6 +169,24 @@ export default function SettingsBar() {
             {topicsExpanded ? "Hide topics ▴" : "Customize topics ▾"}
           </button>
         )}
+        <div className="answer-mode-filter" title="Multiple choice lets the kid pick from 4 options; free response means they have to write the answer themselves, no choices shown.">
+          <button
+            type="button"
+            className={answerMode === "multiple_choice" ? "active" : ""}
+            onClick={() => onAnswerModeChange("multiple_choice")}
+            disabled={saving}
+          >
+            Multiple Choice
+          </button>
+          <button
+            type="button"
+            className={answerMode === "free_response" ? "active" : ""}
+            onClick={() => onAnswerModeChange("free_response")}
+            disabled={saving}
+          >
+            Free Response
+          </button>
+        </div>
       </div>
 
       {topicsExpanded && topicsBySubject && (

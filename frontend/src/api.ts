@@ -2,13 +2,17 @@
 // opened from a phone) so the API call lands on the same machine as the page.
 export const API_BASE = `http://${window.location.hostname}:8010`;
 
+export type AnswerMode = "multiple_choice" | "free_response";
+
 export interface Question {
   number: number;
   id: number;
   subject: string;
   topic: string;
   question: string;
-  choices: Record<string, string>;
+  // Absent in free_response mode - the kid writes their own answer instead
+  // of picking from choices, so the backend doesn't send them.
+  choices?: Record<string, string>;
 }
 
 export interface DailySet {
@@ -18,6 +22,7 @@ export interface DailySet {
   grade: number;
   subjects: string[];
   topics: string[] | null;
+  answer_mode: AnswerMode;
   questions: Question[];
 }
 
@@ -69,6 +74,7 @@ export interface AnswerKey {
   grade: number;
   subjects: string[];
   topics: string[] | null;
+  answer_mode: AnswerMode;
   questions: AnswerKeyQuestion[];
 }
 
@@ -76,6 +82,7 @@ export interface Settings {
   grade_level: number;
   subjects: string[];
   topics: string[] | null;
+  answer_mode: AnswerMode;
 }
 
 // Every known topic, grouped by subject, e.g. {"math": ["fractions", ...], ...}

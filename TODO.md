@@ -33,3 +33,12 @@ Replaces the single shared passcode from 1b with real per-family login, so multi
 ### 1g. Per-account cost tracking/caps — **Medium**, depends on 1e/1f
 
 Claude API usage would scale per active family instead of one family's ~$0.06-0.09/month. Needs usage logging per account and a mechanism to warn/cap when a family exceeds some budget. Only makes sense once "an account" is a real concept (1e) - no reason to build this earlier.
+
+## 2. Per-topic difficulty level — **Medium**, no dependencies
+
+Right now there's one `grade_level` (1-12) for the whole app, and the bank is already organized per (topic, grade) - e.g. `fractions` questions exist tagged at several grade levels (the bank already has grade 7 content for some topics, generated when those topics were sampled at grade 7). That structure can be reused directly: instead of inventing a separate "easy/medium/hard" tag that would mean backfilling every existing question, add a **per-topic grade override** - a parent can bump one topic (e.g. fractions, if the kid's breezing through it) to sample from a higher grade's pool while every other topic stays at the base `grade_level`, and similarly dial a struggling topic down to an easier grade. Pieces involved:
+- Schema: a `topic_grade_overrides` field in `app_settings` (topic -> grade), analogous to the existing `topics` filter - absent/empty means "use the base grade_level," same opt-in-by-default shape as every other settings field so far.
+- Sampling: `_bank_pool`/`_fill_from_bank`/`_generate_daily_set` currently take one `grade` for the whole draw - needs to resolve the effective grade per topic from the override map before building each topic's pool.
+- Background replenish: `_replenish_topic`/`_schedule_replenish` are already keyed by `(grade, topic)`, so topping up an overridden topic at its overridden grade falls out naturally - no new mechanism needed there.
+- UI: likely lives next to each topic in the topic-filter popover (a small per-topic grade stepper) rather than as its own section.
+- Open question to settle before building: if a topic's overridden grade has little or no banked content yet, the first few days for that topic lean on live generation until the background top-up catches up (same cold-start behavior every grade/topic already has) - worth confirming that's an acceptable tradeoff rather than pre-seeding.

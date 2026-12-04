@@ -112,6 +112,33 @@
   opacity: 0.7;
 }
 
+.answer-mode-filter {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.answer-mode-filter button {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+  background: #f7f7f7;
+  color: #555;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.answer-mode-filter button.active {
+  background: #2f7a3d;
+  color: white;
+  border-color: #2f7a3d;
+}
+
+.answer-mode-filter button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .topics-toggle {
   background: none;
   border: none;
@@ -121,18 +148,31 @@
   cursor: pointer;
   padding: 4px 2px;
   text-decoration: underline;
+  /* "Customize topics ▾" and "Hide topics ▴" are different lengths - without
+     a fixed width, switching between them changes how .settings-row wraps,
+     which changes .settings-bar's height and visibly shifts everything
+     below it on every click. Fixed to the wider label's width so the row's
+     wrap point never moves. */
+  min-width: 120px;
+  text-align: right;
 }
 
 .topic-filter {
   position: absolute;
   top: calc(100% + 6px);
+  /* Pinned to BOTH edges of .settings-bar (its positioned ancestor) rather
+     than right-anchored with its own content-sized width - that previously
+     let the popover grow wider than .settings-bar and overflow past the
+     left edge of the screen on narrow viewports, since .settings-bar itself
+     isn't flush against the viewport's right edge once the header wraps on
+     mobile. Matching .settings-bar's own width guarantees the popover can
+     never extend past bounds the page itself already respects. */
+  left: 0;
   right: 0;
   z-index: 10;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: max-content;
-  max-width: min(420px, 90vw);
   padding: 10px 12px;
   border: 1px solid #e0e0e0;
   border-radius: 10px;
@@ -331,6 +371,13 @@
   list-style: none;
   padding-left: 8px;
   color: #333;
+}
+
+.answer-blank {
+  margin: 10px 8px 4px;
+  border-bottom: 1px solid #999;
+  height: 1.4em;
+  max-width: 320px;
 }
 
 .submit-sheet input[type="file"] {

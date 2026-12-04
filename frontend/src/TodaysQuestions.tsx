@@ -74,21 +74,26 @@ export default function TodaysQuestions() {
         <button className="no-print" onClick={() => window.print()}>Print</button>
       </div>
       <p className="hint no-print">
-        Answer on a separate sheet of paper, numbering each answer to match the question
-        number below (e.g. "1. B"). When done, use "Submit Answer Sheet" to photograph and grade it.
+        {dailySet.answer_mode === "free_response"
+          ? "Write each answer on a separate sheet of paper, numbered to match the question below (e.g. \"1. 12 cm\"). When done, use \"Submit Answer Sheet\" to photograph and grade it."
+          : "Answer on a separate sheet of paper, numbering each answer to match the question number below (e.g. \"1. B\"). When done, use \"Submit Answer Sheet\" to photograph and grade it."}
       </p>
       <ol className="questions-list">
         {dailySet.questions.map(q => (
           <li key={q.number} className="question-item">
             <span className="question-subject">{SUBJECT_LABELS[q.subject] ?? q.subject}</span>
             <div className="question-text">{q.question}</div>
-            <ul className="choices-list">
-              {Object.entries(q.choices).map(([letter, text]) => (
-                <li key={letter}>
-                  <strong>{letter})</strong> {text}
-                </li>
-              ))}
-            </ul>
+            {q.choices ? (
+              <ul className="choices-list">
+                {Object.entries(q.choices).map(([letter, text]) => (
+                  <li key={letter}>
+                    <strong>{letter})</strong> {text}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="answer-blank" aria-hidden="true" />
+            )}
           </li>
         ))}
       </ol>

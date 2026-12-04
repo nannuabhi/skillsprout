@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./api";
-import type { GradeResponse, PendingResponse, PendingSet } from "./api";
+import type { GradeResponse, PendingResponse, PendingSet, Rounds } from "./api";
 
 // Local (not UTC) calendar date, to match the backend's date.today().isoformat().
 function localDateString(d: Date): string {
@@ -12,7 +12,8 @@ function localDateString(d: Date): string {
 
 function optionLabel(opt: PendingSet, todayStr: string): string {
   const dayLabel = opt.date === todayStr ? "Today" : opt.date;
-  return opt.round === 0 ? dayLabel : `${dayLabel} · Extra ${opt.round}`;
+  const roundLabel = opt.round === 0 ? "Main" : `Extra ${opt.round}`;
+  return `${dayLabel} — ${roundLabel}`;
 }
 
 export default function SubmitAnswerSheet() {
@@ -26,15 +27,25 @@ export default function SubmitAnswerSheet() {
 
   useEffect(() => {
     const todayStr = localDateString(new Date());
-    fetch(`${API_BASE}/daily-set/pending`)
-      .then(res => res.json())
-      .then((data: PendingResponse) => {
-        const opts = [...data.pending];
-        if (!opts.some(o => o.date === todayStr && o.round === 0)) {
-          opts.push({ date: todayStr, round: 0 });
+    Promise.all([
+      fetch(`${API_BASE}/daily-set/pending`).then(res => res.json()) as Promise<PendingResponse>,
+      fetch(`${API_BASE}/daily-set/rounds`).then(res => res.json()) as Promise<Rounds>,
+    ])
+      .then(([pendingData, roundsData]) => {
+        // Every round that exists for TODAY is always offered, graded or
+        // not - so Main vs Extra is always an explicit, visible choice, not
+        // just whichever one happens to still need grading. Older ungraded
+        // days from the backlog are added after that.
+        const merged: PendingSet[] = roundsData.rounds.map(round => ({ date: todayStr, round }));
+        for (const p of pendingData.pending) {
+          if (!merged.some(o => o.date === p.date && o.round === p.round)) merged.push(p);
         }
-        setOptions(opts);
-        setSelected(opts[0]); // oldest ungraded day if any, else today
+        merged.sort((a, b) => (a.date === b.date ? a.round - b.round : a.date < b.date ? -1 : 1));
+        setOptions(merged);
+        // Default to the oldest still-ungraded day/round if any, else today's Main set.
+        const defaultOpt =
+          pendingData.pending[0] ?? merged.find(o => o.date === todayStr && o.round === 0) ?? merged[0];
+        setSelected(defaultOpt);
       })
       .catch(() => {
         setOptions([{ date: todayStr, round: 0 }]);
@@ -84,24 +95,20 @@ export default function SubmitAnswerSheet() {
       {options && selected && (
         <p className="hint no-print">
           Grading for:{" "}
-          {options.length > 1 ? (
-            <select
-              className="grading-for-select"
-              value={`${selected.date}-${selected.round}`}
-              onChange={e => {
-                const opt = options.find(o => `${o.date}-${o.round}` === e.target.value);
-                if (opt) setSelected(opt);
-              }}
-            >
-              {options.map(opt => (
-                <option key={`${opt.date}-${opt.round}`} value={`${opt.date}-${opt.round}`}>
-                  {optionLabel(opt, todayStr)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <strong>{optionLabel(selected, todayStr)}</strong>
-          )}
+          <select
+            className="grading-for-select"
+            value={`${selected.date}-${selected.round}`}
+            onChange={e => {
+              const opt = options.find(o => `${o.date}-${o.round}` === e.target.value);
+              if (opt) setSelected(opt);
+            }}
+          >
+            {options.map(opt => (
+              <option key={`${opt.date}-${opt.round}`} value={`${opt.date}-${opt.round}`}>
+                {optionLabel(opt, todayStr)}
+              </option>
+            ))}
+          </select>
         </p>
       )}
 
