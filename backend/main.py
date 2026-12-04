@@ -140,6 +140,8 @@ def _run_startup(conn):
         "ALTER TABLE app_settings ADD COLUMN topics TEXT",
         "ALTER TABLE daily_sets ADD COLUMN answer_mode TEXT NOT NULL DEFAULT 'multiple_choice'",
         "ALTER TABLE app_settings ADD COLUMN answer_mode TEXT NOT NULL DEFAULT 'multiple_choice'",
+        "ALTER TABLE daily_sets ADD COLUMN topic_grade_overrides TEXT",
+        "ALTER TABLE app_settings ADD COLUMN topic_grade_overrides TEXT",
     ):
         try:
             cur.execute(ddl)
@@ -220,6 +222,16 @@ def _get_topics(cur) -> list[str] | None:
     selected subjects is allowed (the default, backward-compatible with the
     subject-only filter)."""
     cur.execute("SELECT topics FROM app_settings WHERE id = 1")
+    raw = cur.fetchone()[0]
+    return json.loads(raw) if raw else None
+
+
+def _get_topic_grade_overrides(cur) -> dict[str, int] | None:
+    """topic -> grade, for topics sampled at a different grade than the base
+    grade_level (e.g. bump a topic the kid's breezing through, or dial one
+    down). None/absent means no topic uses an override - same opt-in-by-
+    default shape as `topics`."""
+    cur.execute("SELECT topic_grade_overrides FROM app_settings WHERE id = 1")
     raw = cur.fetchone()[0]
     return json.loads(raw) if raw else None
 
@@ -375,23 +387,25 @@ def _bank_pool(cur, topic: str, grade: int) -> dict[int, tuple[str, str]]:
 
 
 def _fill_from_bank(
-    cur, counts: dict, grade: int, exclude_ids: set[int] = frozenset(), avoid: list[tuple[str, str]] = ()
+    cur, counts: dict, topic_grades: dict[str, int], exclude_ids: set[int] = frozenset(), avoid: list[tuple[str, str]] = ()
 ) -> tuple[list[int], dict]:
     """Sample as close to `counts` (topic -> desired count) as possible, purely
-    from the existing bank for this grade - no live API call. `exclude_ids` is
-    skipped entirely (e.g. questions already used in another round the same
-    day, so a bonus round doesn't repeat what the main set just asked).
-    `avoid` is a list of (question, answer_text) pairs - e.g. from recent
-    days - that a pick must not be a reskin of; picks made during this same
-    draw are added to that avoid-list too, so two reskins of each other
-    can't both land in the same set. If a topic is short, the gap is made up
-    from any other topic in `counts` that has leftover supply, so the total
-    still gets as close to sum(counts) as this grade's bank currently
+    from the existing bank - no live API call. `topic_grades` resolves each
+    topic to the grade its pool should be drawn from (the base grade_level,
+    or a per-topic override). `exclude_ids` is skipped entirely (e.g.
+    questions already used in another round the same day, so a bonus round
+    doesn't repeat what the main set just asked). `avoid` is a list of
+    (question, answer_text) pairs - e.g. from recent days - that a pick must
+    not be a reskin of; picks made during this same draw are added to that
+    avoid-list too, so two reskins of each other can't both land in the same
+    set. If a topic is short, the gap is made up from any other topic in
+    `counts` that has leftover supply (at that other topic's own grade), so
+    the total still gets as close to sum(counts) as the bank currently
     allows. Returns (selected_ids, fresh_counts) where fresh_counts is each
     topic's available (non-excluded, non-reskin-of-something-recent) count
     *before* this draw, used by the caller to decide what needs a background
     top-up."""
-    pools = {topic: {qid: qa for qid, qa in _bank_pool(cur, topic, grade).items() if qid not in exclude_ids}
+    pools = {topic: {qid: qa for qid, qa in _bank_pool(cur, topic, topic_grades[topic]).items() if qid not in exclude_ids}
              for topic in counts}
 
     avoid_list = list(avoid)
@@ -500,10 +514,16 @@ def _schedule_replenish(background_tasks: BackgroundTasks, grade: int, topic: st
 def _generate_daily_set(
     cur, grade: int, subjects: list[str], background_tasks: BackgroundTasks,
     exclude_ids: set[int] = frozenset(), topics: list[str] | None = None, target_date: str | None = None,
+    topic_grade_overrides: dict[str, int] | None = None,
 ) -> list[int]:
     weights = _topic_weights(cur, subjects, topics)
     counts = _allocate_counts(weights, DAILY_SET_SIZE)
     counts = {topic: c for topic, c in counts.items() if c > 0}
+
+    # Each topic draws from its own grade's pool - the base grade_level,
+    # unless this topic has a per-topic override (e.g. bumped up because the
+    # kid's breezing through it, or dialed down for one that's a struggle).
+    topic_grades = {topic: (topic_grade_overrides or {}).get(topic, grade) for topic in counts}
 
     # Avoid reskinning (same scenario/numbers, reworded) anything used in the
     # last couple weeks, not just the exact exclude_ids from other rounds
@@ -514,7 +534,7 @@ def _generate_daily_set(
     # generated questions) - no live API call in this request path. The static
     # starter bank is 4th-grade only, so a cold grade/topic can come back with
     # fewer than DAILY_SET_SIZE until its bank has grown enough.
-    selected, fresh_counts = _fill_from_bank(cur, counts, grade, exclude_ids, avoid)
+    selected, fresh_counts = _fill_from_bank(cur, counts, topic_grades, exclude_ids, avoid)
     random.shuffle(selected)
 
     # Keep each used topic's bank topped up in the background so today's
@@ -522,32 +542,37 @@ def _generate_daily_set(
     # demand generally. Never blocks this request.
     for topic, fresh_count in fresh_counts.items():
         if fresh_count < MIN_BANK_PER_TOPIC:
-            _schedule_replenish(background_tasks, grade, topic)
+            _schedule_replenish(background_tasks, topic_grades[topic], topic)
 
     return selected
 
 
-def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str], list[str] | None, str]:
-    cur.execute("SELECT id, question_ids, grade, subjects, topics, answer_mode FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
+def _get_or_create_daily_set(cur, target_date: str, background_tasks: BackgroundTasks, round: int = 0) -> tuple[int, list[int], int, list[str], list[str] | None, str, dict[str, int] | None]:
+    cur.execute("SELECT id, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides FROM daily_sets WHERE date = ? AND round = ?", (target_date, round))
     row = cur.fetchone()
     if row is None:
         grade = _get_grade_level(cur)
         subjects = _get_subjects(cur)
         topics = _get_topics(cur)
         answer_mode = _get_answer_mode(cur)
+        topic_grade_overrides = _get_topic_grade_overrides(cur)
         # Exclude questions already used in any other round for this same
         # date, so a bonus round (or the main set, if a bonus round somehow
         # exists first) doesn't repeat what the student just answered.
         cur.execute("SELECT question_ids FROM daily_sets WHERE date = ? AND round != ?", (target_date, round))
         exclude_ids = {qid for (ids_json,) in cur.fetchall() for qid in json.loads(ids_json)}
-        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids, topics, target_date)
+        question_ids = _generate_daily_set(cur, grade, subjects, background_tasks, exclude_ids, topics, target_date, topic_grade_overrides)
         cur.execute(
-            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects, topics, answer_mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode),
+            "INSERT INTO daily_sets (date, round, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (target_date, round, json.dumps(question_ids), grade, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode, json.dumps(topic_grade_overrides) if topic_grade_overrides else None),
         )
-        return cur.lastrowid, question_ids, grade, subjects, topics, answer_mode
-    daily_set_id, question_ids_json, grade, subjects_json, topics_json, answer_mode = row
-    return daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json), (json.loads(topics_json) if topics_json else None), answer_mode
+        return cur.lastrowid, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides
+    daily_set_id, question_ids_json, grade, subjects_json, topics_json, answer_mode, topic_grade_overrides_json = row
+    return (
+        daily_set_id, json.loads(question_ids_json), grade, json.loads(subjects_json),
+        (json.loads(topics_json) if topics_json else None), answer_mode,
+        (json.loads(topic_grade_overrides_json) if topic_grade_overrides_json else None),
+    )
 
 
 def _next_round(cur, target_date: str) -> int:
@@ -560,7 +585,7 @@ def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round
     target_date = for_date or date.today().isoformat()
     cur = conn.cursor()
 
-    daily_set_id, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    daily_set_id, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -577,7 +602,7 @@ def get_daily_set(background_tasks: BackgroundTasks, for_date: str = None, round
             question["choices"] = q["choices"]
         questions.append(question)
 
-    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
+    return {"date": target_date, "round": round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "topic_grade_overrides": topic_grade_overrides, "questions": questions}
 
 
 @app.get("/answer-key")
@@ -585,7 +610,7 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
     target_date = for_date or date.today().isoformat()
     cur = conn.cursor()
 
-    _, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, round)
+    _, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides = _get_or_create_daily_set(cur, target_date, background_tasks, round)
     conn.commit()
 
     questions = []
@@ -601,7 +626,7 @@ def get_answer_key(background_tasks: BackgroundTasks, for_date: str = None, roun
             "answer_text": q["choices"][q["answer"]],
         })
 
-    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
+    return {"date": target_date, "round": round, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "topic_grade_overrides": topic_grade_overrides, "questions": questions}
 
 
 @app.get("/daily-set/pending")
@@ -639,7 +664,7 @@ def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None, co
     cur = conn.cursor()
 
     next_round = _next_round(cur, target_date)
-    daily_set_id, question_ids, grade, subjects, topics, answer_mode = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
+    daily_set_id, question_ids, grade, subjects, topics, answer_mode, topic_grade_overrides = _get_or_create_daily_set(cur, target_date, background_tasks, next_round)
     conn.commit()
 
     questions = []
@@ -656,7 +681,7 @@ def create_extra_set(background_tasks: BackgroundTasks, for_date: str = None, co
             question["choices"] = q["choices"]
         questions.append(question)
 
-    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "questions": questions}
+    return {"date": target_date, "round": next_round, "daily_set_id": daily_set_id, "grade": grade, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "topic_grade_overrides": topic_grade_overrides, "questions": questions}
 
 
 @app.delete("/daily-set")
@@ -700,10 +725,14 @@ def get_settings(conn=Depends(db_conn)):
     subjects = _get_subjects(cur)
     topics = _get_topics(cur)
     answer_mode = _get_answer_mode(cur)
-    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode}
+    topic_grade_overrides = _get_topic_grade_overrides(cur)
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "topic_grade_overrides": topic_grade_overrides}
 
 
-def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics: list[str] | None, answer_mode: str) -> str:
+def _apply_settings_to_today(
+    cur, grade_level: int, subjects: list[str], topics: list[str] | None, answer_mode: str,
+    topic_grade_overrides: dict[str, int] | None,
+) -> str:
     """New settings take effect the moment a day's main set (round 0) is first
     created - whatever grade/subjects/topics are current at that moment, via
     _get_or_create_daily_set. They do NOT retroactively change a set that
@@ -717,19 +746,21 @@ def _apply_settings_to_today(cur, grade_level: int, subjects: list[str], topics:
     So: an existing set is simply immutable from here on, same as bonus
     rounds already were."""
     today = date.today().isoformat()
-    cur.execute("SELECT id, grade, subjects, topics, answer_mode FROM daily_sets WHERE date = ? AND round = 0", (today,))
+    cur.execute("SELECT id, grade, subjects, topics, answer_mode, topic_grade_overrides FROM daily_sets WHERE date = ? AND round = 0", (today,))
     row = cur.fetchone()
     if row is None:
         return "no_set_yet"
 
-    _, existing_grade, existing_subjects_json, existing_topics_json, existing_answer_mode = row
+    _, existing_grade, existing_subjects_json, existing_topics_json, existing_answer_mode, existing_overrides_json = row
     existing_subjects = json.loads(existing_subjects_json)
     existing_topics = json.loads(existing_topics_json) if existing_topics_json else None
+    existing_overrides = json.loads(existing_overrides_json) if existing_overrides_json else None
     if (
         existing_grade == grade_level
         and sorted(existing_subjects) == sorted(subjects)
         and sorted(existing_topics or []) == sorted(topics or [])
         and existing_answer_mode == answer_mode
+        and (existing_overrides or {}) == (topic_grade_overrides or {})
     ):
         return "unchanged"
 
@@ -745,6 +776,7 @@ def update_settings(body: dict, conn=Depends(db_conn)):
     subjects = body.get("subjects")
     topics = body.get("topics")
     answer_mode = body.get("answer_mode", "multiple_choice")
+    topic_grade_overrides = body.get("topic_grade_overrides")
 
     if not isinstance(grade_level, int) or not (1 <= grade_level <= 12):
         raise HTTPException(status_code=400, detail="grade_level must be an integer between 1 and 12.")
@@ -760,15 +792,30 @@ def update_settings(body: dict, conn=Depends(db_conn)):
         topics = [t for t in topics if _subject_for_topic(t) in subjects] or None
     if answer_mode not in ANSWER_MODES:
         raise HTTPException(status_code=400, detail=f"answer_mode must be one of {ANSWER_MODES}.")
+    if topic_grade_overrides is not None:
+        if (
+            not isinstance(topic_grade_overrides, dict)
+            or not all(isinstance(t, str) and t in TOPICS for t in topic_grade_overrides)
+            or not all(isinstance(g, int) and 1 <= g <= 12 for g in topic_grade_overrides.values())
+        ):
+            raise HTTPException(status_code=400, detail="topic_grade_overrides must be a map of valid topic keys to an integer grade between 1 and 12, or null.")
+        # Drop any override for a topic that's no longer in the active
+        # topic/subject selection, and any override that's a no-op (equal to
+        # the base grade) - same "absent means no restriction" shape as
+        # `topics`. If nothing's left, that's the same as no overrides.
+        relevant_topics = topics if topics is not None else [t for t in TOPICS if _subject_for_topic(t) in subjects]
+        topic_grade_overrides = {
+            t: g for t, g in topic_grade_overrides.items() if t in relevant_topics and g != grade_level
+        } or None
 
     cur = conn.cursor()
     cur.execute(
-        "UPDATE app_settings SET grade_level = ?, subjects = ?, topics = ?, answer_mode = ? WHERE id = 1",
-        (grade_level, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode),
+        "UPDATE app_settings SET grade_level = ?, subjects = ?, topics = ?, answer_mode = ?, topic_grade_overrides = ? WHERE id = 1",
+        (grade_level, json.dumps(subjects), json.dumps(topics) if topics else None, answer_mode, json.dumps(topic_grade_overrides) if topic_grade_overrides else None),
     )
-    today_status = _apply_settings_to_today(cur, grade_level, subjects, topics, answer_mode)
+    today_status = _apply_settings_to_today(cur, grade_level, subjects, topics, answer_mode, topic_grade_overrides)
     conn.commit()
-    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "today_status": today_status}
+    return {"grade_level": grade_level, "subjects": subjects, "topics": topics, "answer_mode": answer_mode, "topic_grade_overrides": topic_grade_overrides, "today_status": today_status}
 
 
 @app.post("/grade")

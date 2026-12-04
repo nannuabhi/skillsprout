@@ -78,11 +78,16 @@ export interface AnswerKey {
   questions: AnswerKeyQuestion[];
 }
 
+// topic -> grade, for topics sampled at a different grade than the base
+// grade_level. Absent/empty means no topic has an override.
+export type TopicGradeOverrides = Record<string, number>;
+
 export interface Settings {
   grade_level: number;
   subjects: string[];
   topics: string[] | null;
   answer_mode: AnswerMode;
+  topic_grade_overrides: TopicGradeOverrides | null;
 }
 
 // Every known topic, grouped by subject, e.g. {"math": ["fractions", ...], ...}

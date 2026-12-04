@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
-import type { AnswerMode, Settings, TopicsBySubject } from "./api";
+import type { AnswerMode, Settings, TopicGradeOverrides, TopicsBySubject } from "./api";
 
 const GRADE_OPTIONS = [3, 4, 5, 6, 7, 8];
 const SUBJECT_OPTIONS: { key: string; label: string }[] = [
@@ -35,6 +35,7 @@ export default function SettingsBar() {
   const [subjects, setSubjects] = useState<string[] | null>(null);
   const [topics, setTopics] = useState<string[] | null>(null);
   const [answerMode, setAnswerMode] = useState<AnswerMode | null>(null);
+  const [topicGradeOverrides, setTopicGradeOverrides] = useState<TopicGradeOverrides | null>(null);
   const [topicsBySubject, setTopicsBySubject] = useState<TopicsBySubject | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,6 +50,7 @@ export default function SettingsBar() {
           setSubjects(data.subjects);
           setTopics(data.topics);
           setAnswerMode(data.answer_mode);
+          setTopicGradeOverrides(data.topic_grade_overrides);
         })
         .catch(() => {});
     };
@@ -71,12 +73,14 @@ export default function SettingsBar() {
   }, []);
 
   const save = async (
-    nextGrade: number, nextSubjects: string[], nextTopics: string[] | null, nextAnswerMode: AnswerMode
+    nextGrade: number, nextSubjects: string[], nextTopics: string[] | null, nextAnswerMode: AnswerMode,
+    nextTopicGradeOverrides: TopicGradeOverrides | null
   ) => {
     setGradeLevel(nextGrade);
     setSubjects(nextSubjects);
     setTopics(nextTopics);
     setAnswerMode(nextAnswerMode);
+    setTopicGradeOverrides(nextTopicGradeOverrides);
     setSaving(true);
     setMessage(null);
     try {
@@ -85,12 +89,15 @@ export default function SettingsBar() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           grade_level: nextGrade, subjects: nextSubjects, topics: nextTopics, answer_mode: nextAnswerMode,
+          topic_grade_overrides: nextTopicGradeOverrides,
         }),
       });
       const data: SettingsUpdateResponse = await res.json();
       // The backend may have dropped topics belonging to a subject that was
-      // just deselected - reflect whatever it actually persisted.
+      // just deselected, or overrides for a topic no longer active/equal to
+      // the base grade - reflect whatever it actually persisted.
       setTopics(data.topics);
+      setTopicGradeOverrides(data.topic_grade_overrides);
       setMessage(STATUS_MESSAGES[data.today_status]);
     } finally {
       setSaving(false);
@@ -99,7 +106,7 @@ export default function SettingsBar() {
 
   const onGradeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (!subjects || !answerMode) return;
-    save(Number(e.target.value), subjects, topics, answerMode);
+    save(Number(e.target.value), subjects, topics, answerMode, topicGradeOverrides);
   };
 
   const toggleSubject = (key: string) => {
@@ -107,7 +114,7 @@ export default function SettingsBar() {
     const already = subjects.includes(key);
     if (already && subjects.length === 1) return; // keep at least one subject selected
     const next = already ? subjects.filter(s => s !== key) : [...subjects, key];
-    save(gradeLevel, next, topics, answerMode);
+    save(gradeLevel, next, topics, answerMode, topicGradeOverrides);
   };
 
   const relevantTopics = (): string[] => {
@@ -123,12 +130,23 @@ export default function SettingsBar() {
     if (isActive && current.length === 1) return; // keep at least one topic active
     const next = isActive ? current.filter(t => t !== key) : [...current, key];
     // If everything relevant ends up included again, that's the same as no restriction.
-    save(gradeLevel, subjects, next.length === relevant.length ? null : next, answerMode);
+    save(gradeLevel, subjects, next.length === relevant.length ? null : next, answerMode, topicGradeOverrides);
   };
 
   const onAnswerModeChange = (mode: AnswerMode) => {
     if (gradeLevel === null || !subjects || mode === answerMode) return;
-    save(gradeLevel, subjects, topics, mode);
+    save(gradeLevel, subjects, topics, mode, topicGradeOverrides);
+  };
+
+  const onTopicGradeChange = (topic: string, grade: number) => {
+    if (gradeLevel === null || !subjects || !answerMode) return;
+    const next = { ...(topicGradeOverrides ?? {}) };
+    if (grade === gradeLevel) {
+      delete next[topic]; // back to the base grade - same as no override
+    } else {
+      next[topic] = grade;
+    }
+    save(gradeLevel, subjects, topics, answerMode, Object.keys(next).length > 0 ? next : null);
   };
 
   if (gradeLevel === null || !subjects || !answerMode) return null;
@@ -195,17 +213,36 @@ export default function SettingsBar() {
             <div key={subj} className="topic-filter-group">
               <span className="topic-filter-label">{subj}</span>
               <div className="topic-filter-pills">
-                {(topicsBySubject[subj] ?? []).map(topic => (
-                  <button
-                    key={topic}
-                    type="button"
-                    className={activeTopics.includes(topic) ? "active" : ""}
-                    onClick={() => toggleTopic(topic)}
-                    disabled={saving}
-                  >
-                    {topicLabel(topic)}
-                  </button>
-                ))}
+                {(topicsBySubject[subj] ?? []).map(topic => {
+                  const isActive = activeTopics.includes(topic);
+                  const overrideGrade = topicGradeOverrides?.[topic];
+                  const effectiveGrade = overrideGrade ?? gradeLevel;
+                  return (
+                    <div key={topic} className="topic-filter-item">
+                      <button
+                        type="button"
+                        className={isActive ? "active" : ""}
+                        onClick={() => toggleTopic(topic)}
+                        disabled={saving}
+                      >
+                        {topicLabel(topic)}
+                      </button>
+                      {isActive && (
+                        <select
+                          className={`topic-grade-override${overrideGrade !== undefined ? " overridden" : ""}`}
+                          value={effectiveGrade}
+                          onChange={e => onTopicGradeChange(topic, Number(e.target.value))}
+                          disabled={saving}
+                          title={`Sample ${topicLabel(topic)} at this grade instead of the base grade (${gradeLevel})`}
+                        >
+                          {GRADE_OPTIONS.map(g => (
+                            <option key={g} value={g}>{g}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}

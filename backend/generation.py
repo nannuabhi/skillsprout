@@ -39,6 +39,14 @@ difficulty, numbers, and vocabulary to a {grade_name} grader specifically (not a
 level) even where the topic name is shared across grades. Vary the wording, numbers, and scenarios
 so the set feels fresh rather than formulaic.
 
+Aim for the harder end of what's grade-appropriate - the level of a real state assessment item
+(e.g. the Oregon Statewide Assessment / Smarter Balanced) or an end-of-chapter test question, not a
+simplified first-example-in-the-lesson question. A common failure mode is writing a technically
+correct but too-easy question for the stated grade (e.g. single-digit long division for 4th grade,
+or a fraction question solvable without real computation) - if a question would feel too easy for a
+student who's already covered this topic in class, make the numbers larger, add a step, or phrase it
+as a word problem requiring the student to first figure out what operation to use.
+
 Respond with ONLY a JSON array, no other text and no markdown code fences, in this exact format:
 [{{"subject": "math", "topic": "fractions", "question": "...", "choices": {{"A": "...", "B": "...", "C": "...", "D": "..."}}, "answer": "B"}}]"""
 

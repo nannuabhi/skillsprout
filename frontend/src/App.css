@@ -224,6 +224,40 @@
   opacity: 0.7;
 }
 
+.topic-filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Per-topic grade override, shown next to an active topic's pill so a
+   single topic can be sampled at a different grade than the base grade
+   (e.g. bumped up when the kid's breezing through it). Styled like its own
+   tiny pill rather than a plain <select> so it reads as "part of" the topic
+   pill beside it, not an unrelated form control. */
+.topic-grade-override {
+  padding: 2px 4px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+  background: #fff;
+  color: #555;
+  font-size: 0.625rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Highlighted once it actually differs from the base grade, so an override
+   in effect is visible at a glance without reading every number. */
+.topic-grade-override.overridden {
+  border-color: #2f7a3d;
+  color: #2f7a3d;
+}
+
+.topic-grade-override:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .settings-note {
   font-size: 0.75rem;
   color: #2f7a3d;
