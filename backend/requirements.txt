@@ -1,4 +1,11 @@
-fastapi
-uvicorn
-python-multipart
-anthropic
+fastapi==0.165.0
+uvicorn==0.55.0
+python-multipart==0.0.34
+anthropic==2.17.0
+# Pinned below 1.46: fastapi 0.165.x's bundled telemetry code calls
+# opentelemetry._logs.get_logger() with positional args that 1.46+ made
+# keyword-only, which crashes every request with a TypeError. A fresh
+# `pip install -r requirements.txt` with no pin resolves the newest
+# opentelemetry-api and hits this immediately - confirmed live on a fresh
+# deploy.
+opentelemetry-api<1.46
