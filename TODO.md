@@ -2,21 +2,9 @@
 
 Deferred features, raised but intentionally not built yet. When one of these ships, move its entry into [CHANGELOG.md](CHANGELOG.md) under `[Unreleased]` and remove it from here.
 
-## 1. Scale to multiple users (server, hosting, DB)
+## 1. Scale to multiple users (DB, multi-tenancy)
 
-Right now the app assumes exactly one student and one family, running entirely on one Mac, reachable only on the home LAN while that Mac is awake. Not an immediate priority overall — recorded here so the shape of the problem is written down before it's needed. Broken into child pieces below, roughly ordered by dependency, so individual pieces can be tackled on their own rather than treating this as one big rewrite.
-
-### 1a. Always-on cloud hosting — **Medium**, no dependencies
-
-Move the backend off this Mac to a host that's reachable without the laptop being awake — a small cloud VM or PaaS (Fly.io, Railway, Render, etc.). Doesn't require any of the other pieces below: the current single-family app can be deployed as-is if the host offers a persistent disk/volume for the SQLite file (several of the PaaS options do). Work involved: pick a host, containerize or adapt to its deploy model (likely a Dockerfile), move `ANTHROPIC_API_KEY` from the shell profile to the host's secret/env management, confirm the SQLite file actually persists across deploys/restarts on that host (this is the detail most likely to bite - some hosts have ephemeral filesystems by default). Can be done completely independently of everything else below.
-
-### 1b. A real shared passcode/gate — **Low-Medium**, pairs naturally with 1a
-
-Once the backend is reachable from the open internet (not just the home LAN), having zero auth at all becomes a real exposure, not just a theoretical one - anyone who finds the URL could hit the API, burn Claude credits, or see/change the family's data. Doesn't need full multi-tenancy to matter: a single shared family passcode (one login gate for the whole app, session cookie, nothing per-student) is a small, self-contained step worth doing alongside 1a, before going further. Full per-family accounts (1f below) replace this later if multi-tenancy happens.
-
-### 1c. Production frontend hosting + CORS update — **Low**, depends on 1a
-
-`npm run dev` isn't meant for production. Once the backend has a real hosted URL (1a), build the frontend (`npm run build`) and serve it from a static host/CDN (Vercel, Netlify, Cloudflare Pages), update the hardcoded `API_BASE` derivation (currently `window.location.hostname`-based, assuming frontend and backend share a host) to point at the real backend URL, and narrow `allow_origin_regex` to that real frontend domain instead of the current localhost/LAN-IP pattern.
+Always-on cloud hosting, a shared passcode gate, and production frontend hosting all shipped — see CHANGELOG.md `[Unreleased]`. The app is now reachable at https://skillsprout.pebblestack.us without depending on any laptop being on. What's left here is entirely about supporting *more than one family* (today the app still assumes exactly one student/family). Not an immediate priority — recorded here so the shape of the problem is written down before it's needed. Broken into child pieces below, roughly ordered by dependency.
 
 ### 1d. Migrate SQLite to Postgres — **High**, worth doing only once 1e is actually being tackled
 
